@@ -182,7 +182,7 @@ fn play(app: AppHandle) -> Result<(), String> {
     let root = root(&s)?;
     let inst = Installed::load(&root);
     let exe = root.join(inst.exe.ok_or("игра ещё не установлена")?);
-    std::process::Command::new(&exe)
+    let mut child = std::process::Command::new(&exe)
         .args(&inst.args)
         .current_dir(exe.parent().unwrap_or(&root))
         .spawn()
@@ -190,6 +190,24 @@ fn play(app: AppHandle) -> Result<(), String> {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.minimize();
     }
+    // Если игра закрылась с ошибкой в первые секунды, возвращаем окно и показываем код.
+    std::thread::spawn(move || {
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            match child.try_wait() {
+                Ok(Some(code)) if !code.success() => {
+                    if let Some(w) = app.get_webview_window("main") {
+                        let _ = w.unminimize();
+                        let _ = w.set_focus();
+                    }
+                    let _ = app.emit("game_exit", code.code().unwrap_or(-1));
+                    return;
+                }
+                Ok(Some(_)) | Err(_) => return,
+                Ok(None) => {}
+            }
+        }
+    });
     Ok(())
 }
 

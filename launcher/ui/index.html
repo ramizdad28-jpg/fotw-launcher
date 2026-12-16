@@ -179,6 +179,7 @@ T.event.listen('finished', ({payload: r}) => {
   problem('Скачивание остановилось', m, false);
 });
 
+T.event.listen('game_exit', ({payload: code}) => problem('Игра сразу закрылась', `Код выхода ${code}. Попробуй «Проверить файлы» в настройках.`, true));
 on('b-set', async () => { st = await call('status'); setup(); });
 on('b-dir', () => call('open_dir').catch(() => {}));
 on('b-min', () => T.window.getCurrentWindow().minimize());
