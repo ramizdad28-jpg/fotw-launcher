@@ -117,6 +117,13 @@ async fn run() -> Result<()> {
         Some("add-key") => add_key(args.get(1).ok_or(anyhow!("укажи имя игрока"))?).await,
         Some("revoke-key") => revoke_key(args.get(1).ok_or(anyhow!("укажи имя игрока"))?).await,
         Some("keys") => list_keys().await,
+        Some("keygen-launcher") => {
+            let (sk, pk) = fotw_core::generate_key();
+            println!("Секрет для GitHub (Settings → Secrets and variables → Actions → New secret, имя LAUNCHER_SIGNING_KEY):\n{sk}\n");
+            println!("Открытый ключ (пришли его, он безопасный):\n{pk}");
+            Ok(())
+        }
+        Some("sign-launcher") => sign_launcher(&args),
         Some("version") | Some("--version") => {
             println!("fotw-publish {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -455,4 +462,24 @@ async fn upload_object(b: &Bucket, p: &Path, key: &str, size: u64) -> Result<()>
         return Ok(());
     }
     bail!("не удалось загрузить {key}")
+}
+
+/// Для сборки на GitHub: подписывает установщик лаунчера и пишет latest.json рядом.
+fn sign_launcher(args: &[String]) -> Result<()> {
+    let file = PathBuf::from(args.get(1).ok_or(anyhow!("укажи установщик"))?);
+    let version = args.get(2).ok_or(anyhow!("укажи версию"))?.trim_start_matches('v').to_string();
+    let url = args.get(3).ok_or(anyhow!("укажи адрес установщика"))?.clone();
+    let key = std::env::var("LAUNCHER_SIGNING_KEY").context("нет LAUNCHER_SIGNING_KEY")?;
+    let data = std::fs::read(&file)?;
+    let rel = fotw_core::LauncherRelease {
+        version,
+        url,
+        sha256: hex::encode(Sha256::digest(&data)),
+        sig: fotw_core::sign(&key, &data)?,
+        notes: arg(args, "--notes").unwrap_or_default(),
+    };
+    let out = file.with_file_name("latest.json");
+    std::fs::write(&out, serde_json::to_vec_pretty(&rel)?)?;
+    println!("Записан {}", out.display());
+    Ok(())
 }

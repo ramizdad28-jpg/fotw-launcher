@@ -237,6 +237,8 @@ pub struct Client {
     pub http: reqwest::Client,
     pub base: String,
     pub key: String,
+    /// Лимит скорости в байтах в секунду, 0 — без лимита. Можно менять во время скачивания.
+    pub limit: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Client {
@@ -249,6 +251,7 @@ impl Client {
                 .build()?,
             base: base.trim_end_matches('/').to_string(),
             key: key.trim().to_string(),
+            limit: Default::default(),
         })
     }
 
@@ -421,6 +424,8 @@ async fn fetch_one(
             .open(part)
             .await?;
         on(have);
+        let started = Instant::now();
+        let mut got_now = 0u64;
         let mut body = r.bytes_stream();
         while let Some(chunk) = body.next().await {
             if stop.load(Ordering::Relaxed) {
@@ -430,6 +435,15 @@ async fn fetch_one(
             let chunk = chunk?;
             out.write_all(&chunk).await?;
             have += chunk.len() as u64;
+            got_now += chunk.len() as u64;
+            let lim = c.limit.load(Ordering::Relaxed);
+            if lim > 0 {
+                let should = Duration::from_secs_f64(got_now as f64 / lim as f64);
+                let el = started.elapsed();
+                if should > el {
+                    tokio::time::sleep(should - el).await;
+                }
+            }
             if have > f.size {
                 drop(out);
                 tokio::fs::remove_file(part).await.ok();
@@ -487,10 +501,61 @@ mod tests {
     }
 
     #[test]
+    fn versions() {
+        assert!(newer("0.2.0", "0.1.9"));
+        assert!(newer("0.10.0", "0.9.1"));
+        assert!(!newer("0.2.0", "0.2.0"));
+    }
+
+    #[test]
     fn sign_roundtrip() {
         let (sk, pk) = generate_key();
         let s = sign(&sk, b"hello").unwrap();
         assert!(verify(&pk, b"hello", &s).is_ok());
         assert!(verify(&pk, b"hellO", &s).is_err());
     }
+}
+
+/// Удаляет файлы игры из индекса и служебную папку. Сохранения и чужие файлы не трогает.
+pub fn uninstall(root: &Path) -> Result<u64> {
+    let inst = Installed::load(root);
+    let mut freed = 0;
+    for (p, e) in &inst.files {
+        if check_rel_path(p).is_ok() && std::fs::remove_file(root.join(p)).is_ok() {
+            freed += e.size;
+        }
+    }
+    // Пустые папки, оставшиеся после игры.
+    let mut dirs: Vec<PathBuf> = inst
+        .files
+        .keys()
+        .filter_map(|p| Path::new(p).parent().map(|d| root.join(d)))
+        .collect();
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+    for d in dirs {
+        let mut d = d;
+        while d.starts_with(root) && d != root && std::fs::remove_dir(&d).is_ok() {
+            d.pop();
+        }
+    }
+    let _ = std::fs::remove_dir_all(root.join(STATE_DIR));
+    Ok(freed)
+}
+
+/// Сравнение версий вида 1.2.3: true, если `a` новее `b`.
+pub fn newer(a: &str, b: &str) -> bool {
+    let p = |s: &str| s.split(|c: char| !c.is_ascii_digit()).filter(|x| !x.is_empty()).map(|x| x.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    p(a) > p(b)
+}
+
+/// Описание свежей версии лаунчера (latest.json в релизе GitHub).
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct LauncherRelease {
+    pub version: String,
+    pub url: String,
+    pub sha256: String,
+    /// Подпись Ed25519 байтов установщика, base64.
+    pub sig: String,
+    #[serde(default)]
+    pub notes: String,
 }

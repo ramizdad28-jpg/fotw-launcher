@@ -12,187 +12,360 @@
 @font-face{font-family:Fira;font-weight:400;src:url(fonts/fira-sans-latin-400-normal.woff2) format("woff2")}
 @font-face{font-family:Fira;font-weight:600;src:url(fonts/fira-sans-cyrillic-600-normal.woff2) format("woff2");unicode-range:U+0400-04FF}
 @font-face{font-family:Fira;font-weight:600;src:url(fonts/fira-sans-latin-600-normal.woff2) format("woff2")}
-:root{--panel:rgba(12,17,24,.8);--ink:#e9e4d8;--mute:#9aa6b2;--cold:#5d7083;--red:#d9452b;--line:rgba(233,228,216,.14)}
+:root{--glass:rgba(13,18,25,.74);--glass2:rgba(20,27,36,.84);--ink:#ece7db;--mute:#94a1ae;--red:#d9452b;--red2:#a8321f;--ok:#7fc49a;--bad:#f0a090;--line:rgba(236,231,219,.11)}
 *{box-sizing:border-box;min-width:0}
 html,body{height:100%;margin:0;overflow:hidden;user-select:none}
-body{background:#0d131a url(bg_title.jpg) center 18%/cover no-repeat;color:var(--ink);font:15px/1.5 Fira,"Segoe UI",sans-serif}
-body::after{content:"";position:fixed;inset:0;background:linear-gradient(180deg,rgba(8,12,17,.55) 0,transparent 16%,transparent 46%,rgba(8,12,17,.93) 78%);pointer-events:none}
+body{background:#0b1016;color:var(--ink);font:15px/1.5 Fira,"Segoe UI",sans-serif;display:grid;grid-template-columns:76px minmax(0,1fr)}
 h2,h3{font-family:Oswald,Impact,sans-serif;font-weight:600;line-height:1.1;margin:0}
+.bgimg{position:fixed;inset:0;background:url(bg_title.jpg) 58% 14%/cover no-repeat;transition:filter .4s}
+body:not([data-page=home]) .bgimg{filter:blur(14px) brightness(.45)}
+.bgimg::after{content:"";position:absolute;inset:0;background:radial-gradient(120% 90% at 70% 30%,transparent 30%,rgba(6,9,13,.75) 80%),linear-gradient(180deg,rgba(6,9,13,.5),transparent 18%,transparent 52%,rgba(6,9,13,.95) 86%)}
 canvas{position:fixed;inset:0;width:100%;height:100%;z-index:1;pointer-events:none}
-.bar{position:fixed;z-index:3;top:0;left:0;right:0;display:flex;align-items:center;gap:12px;padding:8px 10px 8px 14px;font-size:13px;color:var(--mute)}
-.bar img{height:26px;border-radius:3px;pointer-events:none}
-.bar b{color:var(--ink);font:400 14px Oswald,sans-serif;letter-spacing:.12em;pointer-events:none}
-.bar nav{margin-left:auto;display:flex;gap:4px}
-.bar button{background:none;border:0;color:var(--mute);font:inherit;padding:6px 10px;border-radius:4px;cursor:pointer}
-.bar button:hover{color:var(--ink);background:rgba(255,255,255,.06)}
-.bar .x:hover{background:var(--red);color:#fff}
-.dock{position:fixed;z-index:2;left:0;right:0;bottom:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:22px;padding:18px 22px 20px;align-items:end}
-.news h3{font-size:15px;color:var(--mute);font-weight:400;margin-bottom:4px}
-.news article{background:var(--panel);border-left:2px solid var(--cold);padding:8px 12px;margin-top:8px;border-radius:0 6px 6px 0}
-.news article:first-of-type{border-left-color:var(--red)}
-.news time{font-size:13px;color:var(--mute)}
-.news p{margin:2px 0 0;font-size:14px;line-height:1.35;user-select:text}
-.act{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px 18px;backdrop-filter:blur(4px)}
-.act h2{font-size:22px;margin-bottom:6px}
-.sub{color:var(--mute);font-size:14px;margin:0 0 12px}
-.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
-.between{justify-content:space-between}
-input{flex:1 1 220px;font:15px Fira,sans-serif;color:var(--ink);background:#0a0e13;border:1px solid var(--line);border-radius:6px;padding:0 12px;min-height:42px;user-select:text}
-input:focus,button:focus-visible{outline:2px solid #fff;outline-offset:1px}
+.rail{position:relative;z-index:3;display:flex;flex-direction:column;align-items:center;gap:6px;padding:12px 0;background:rgba(7,10,14,.72);border-right:1px solid var(--line);backdrop-filter:blur(8px)}
+.rail img{width:40px;height:40px;border-radius:8px;margin-bottom:12px;pointer-events:none}
+.rail button{width:58px;min-height:54px;display:grid;place-items:center;gap:2px;background:none;border:0;border-radius:10px;color:var(--mute);font:500 11px Fira,sans-serif;cursor:pointer;padding:6px 0}
+.rail button:hover{background:rgba(255,255,255,.06);color:var(--ink)}
+.rail button[aria-current]{color:var(--ink);background:rgba(217,69,43,.16);box-shadow:inset 3px 0 var(--red)}
+.rail svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.rail .sp{flex:1}
+.stage{position:relative;z-index:2;display:grid;grid-template-rows:auto minmax(0,1fr) auto;height:100vh}
+.bar{display:flex;align-items:center;gap:10px;padding:8px 8px 8px 18px;font-size:13px;color:var(--mute)}
+.bar b{color:var(--ink);font:400 14px Oswald,sans-serif;letter-spacing:.14em;pointer-events:none}
+.pill{display:inline-flex;align-items:center;gap:6px;background:var(--glass);border:1px solid var(--line);border-radius:999px;padding:3px 10px;white-space:nowrap;pointer-events:none}
+.dot{width:8px;height:8px;border-radius:50%;background:#6b7580}
+.dot.ok{background:var(--ok);box-shadow:0 0 8px var(--ok)}.dot.bad{background:var(--red);box-shadow:0 0 8px var(--red)}
+.wc{margin-left:auto;display:flex;gap:2px}
+.wc button{width:42px;height:32px;background:none;border:0;border-radius:6px;color:var(--mute);font-size:14px;cursor:pointer}
+.wc button:hover{background:rgba(255,255,255,.08);color:var(--ink)}.wc .x:hover{background:var(--red);color:#fff}
+.upd{display:none;align-items:center;gap:10px;margin:0 18px;padding:8px 10px 8px 14px;border-radius:10px;background:linear-gradient(90deg,rgba(217,69,43,.26),rgba(217,69,43,.08));border:1px solid rgba(217,69,43,.5);font-size:14px}
+.upd.on{display:flex}.upd .btn{margin-left:auto;min-height:36px;font-size:15px;padding:0 16px}
+.page{overflow:auto;padding:8px 18px 14px;display:none}
+body[data-page=news] .p-news,body[data-page=shots] .p-shots,body[data-page=set] .p-set{display:block}
+body[data-page=home] .p-home{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,330px);gap:18px;align-items:end;align-self:end}
+.tag{font:400 14px Oswald,sans-serif;letter-spacing:.2em;color:var(--mute);text-transform:uppercase}
+.hero p{max-width:46ch;margin:6px 0 0;color:#cfd3d4}
+.card{background:var(--glass);border:1px solid var(--line);border-radius:12px;padding:14px 16px;backdrop-filter:blur(6px)}
+.card h3{font-size:18px;margin-bottom:6px}
+.card ul{margin:0;padding-left:18px;font-size:14px;line-height:1.45;color:#d5d8d8;user-select:text}
+.card li{margin:3px 0}
+.link{color:var(--ink);font-size:13px;opacity:.75;background:none;border:0;padding:6px 0 0;cursor:pointer;font-family:inherit}
+.link:hover{opacity:1}
+.list{display:grid;gap:12px}
+.note{display:grid;grid-template-columns:90px minmax(0,1fr);gap:14px}
+.note .v{font:600 22px Oswald,sans-serif;color:var(--red);overflow-wrap:anywhere}
+.note .d{font-size:13px;color:var(--mute)}
+.shots{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
+.shot{border-radius:10px;border:1px solid var(--line);aspect-ratio:16/9;background:#111 center/cover;cursor:zoom-in}
+.zoom{position:fixed;inset:0;z-index:9;background:rgba(0,0,0,.88) center/contain no-repeat;display:none;cursor:zoom-out}
+.zoom.on{display:block}
+.mark{font-size:12px;color:var(--mute);margin-top:8px}
+.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+.opt{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid var(--line);font-size:14px}
+.card h3+.opt{border-top:0}
+.opt small{display:block;color:var(--mute);font-size:12px;overflow-wrap:anywhere}
+.sw{width:40px;height:22px;border-radius:999px;background:#2a333e;position:relative;flex:none;border:0;cursor:pointer}
+.sw::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#9aa6b2;transition:left .15s}
+.sw.on{background:var(--red)}.sw.on::after{left:21px;background:#fff}
+.mini,select{font:500 13px Fira,sans-serif;color:var(--ink);background:rgba(255,255,255,.06);border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer;white-space:nowrap}
+select option{background:#121921}
+.mini.danger{color:#f3a593;border-color:rgba(217,69,43,.45)}
+input{width:100%;font:15px Fira,sans-serif;color:var(--ink);background:#0a0e13;border:1px solid var(--line);border-radius:8px;padding:0 12px;min-height:42px;user-select:text}
 label{display:block;font-size:13px;color:var(--mute);margin:10px 0 4px}
-.btn{font:600 18px Oswald,sans-serif;letter-spacing:.06em;color:#fff;background:var(--red);border:0;border-radius:6px;padding:0 26px;min-height:46px;cursor:pointer}
-.btn:hover{filter:brightness(1.1)}.btn:disabled{opacity:.5;cursor:default}
-.ghost{background:transparent;border:1px solid var(--line);color:var(--ink);font-size:15px}
-.big{font-size:26px;padding:0 54px;min-height:60px}
-.prog{height:10px;background:#0a0e13;border-radius:5px;overflow:hidden;margin:10px 0 8px;border:1px solid var(--line)}
-.prog i{display:block;height:100%;background:linear-gradient(90deg,#a8321f,var(--red));transition:width .3s}
-.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;font-size:13px;color:var(--mute)}
-.stats b{display:block;color:var(--ink);font-size:16px;font-weight:600}
-.ok{color:#9fc4a0}.bad{color:#f0a090}
-.file{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+input:focus,button:focus-visible,select:focus-visible{outline:2px solid #fff;outline-offset:1px}
+.dock{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:center;margin:0 18px 16px;padding:12px 12px 12px 18px;border-radius:14px;background:var(--glass2);border:1px solid var(--line);backdrop-filter:blur(10px);min-height:88px}
+.info{display:flex;gap:22px;flex-wrap:wrap;font-size:13px;color:var(--mute)}
+.info b{display:block;color:var(--ink);font-size:15px;font-weight:600}
+.prog{height:8px;background:#0a0e13;border-radius:5px;overflow:hidden;margin:8px 0 6px;border:1px solid var(--line)}
+.prog i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--red2),var(--red),#ff7a5c);box-shadow:0 0 12px rgba(217,69,43,.6);transition:width .3s}
+.drow{display:flex;gap:18px;flex-wrap:wrap;font-size:13px;color:var(--mute)}
+.drow b{color:var(--ink)}
+.file{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block}
+.cta{display:flex;gap:8px;align-items:stretch;position:relative}
+.btn{font:600 18px Oswald,sans-serif;letter-spacing:.08em;color:#fff;background:linear-gradient(180deg,#e2563b,var(--red2));border:0;border-radius:10px;padding:0 26px;min-height:46px;cursor:pointer;box-shadow:0 6px 24px rgba(217,69,43,.35)}
+.btn:hover{filter:brightness(1.1)}.btn:disabled{opacity:.5;cursor:default;filter:none}
+.btn.ghost{background:rgba(255,255,255,.07);border:1px solid var(--line);box-shadow:none;font-size:16px}
+.play{font-size:28px;padding:0 58px;min-height:62px}
+.more{width:52px;border-radius:10px;background:rgba(255,255,255,.07);border:1px solid var(--line);color:var(--ink);font-size:18px;cursor:pointer}
+.menu{display:none;position:absolute;right:0;bottom:calc(100% + 14px);z-index:5;min-width:220px;background:#121921;border:1px solid var(--line);border-radius:10px;padding:6px;box-shadow:0 14px 40px rgba(0,0,0,.5)}
+.menu.on{display:block}
+.menu button{display:block;width:100%;text-align:left;background:none;border:0;color:var(--ink);font:14px Fira,sans-serif;padding:9px 12px;border-radius:6px;cursor:pointer}
+.menu button:hover{background:rgba(255,255,255,.06)}
+.menu .danger{color:#f3a593}
+.ok{color:var(--ok)}.bad{color:var(--bad)}
 </style>
 </head>
-<body>
+<body data-page="home">
+<div class="bgimg"></div>
 <canvas id="snow"></canvas>
+
+<nav class="rail" aria-label="Разделы">
+<img src="logo.jpg" alt="">
+<button data-p="home" aria-current="page"><svg viewBox="0 0 24 24"><path d="M7 4l12 8-12 8z"/></svg>Играть</button>
+<button data-p="news"><svg viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5z"/><path d="M8 10h8M8 14h8M8 18h5"/></svg>Новости</button>
+<button data-p="shots"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 8"/></svg>Кадры</button>
+<button data-p="set"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg>Настройки</button>
+<span class="sp"></span>
+<button id="l-discord" hidden><svg viewBox="0 0 24 24"><path d="M7 7c3-1.5 7-1.5 10 0l1.5 9c-2 1.5-4 2-4 2l-1-2c-1 .3-2 .3-3 0l-1 2s-2-.5-4-2z"/><circle cx="9.5" cy="12.5" r="1"/><circle cx="14.5" cy="12.5" r="1"/></svg>Discord</button>
+<button id="l-site" hidden><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></svg>Сайт</button>
+</nav>
+
+<div class="stage">
+<div>
 <div class="bar" data-tauri-drag-region>
-<img src="logo.jpg" alt=""><b>RAMVERIC STUDIOS</b>
-<nav><button id="b-set">Настройки</button><button id="b-dir">Папка игры</button><button id="b-min" aria-label="Свернуть">—</button><button id="b-close" class="x" aria-label="Закрыть">✕</button></nav>
+<b>RAMVERIC STUDIOS</b>
+<span class="pill"><span class="dot" id="dot"></span><span id="srv">Проверяю сервер…</span></span>
+<span class="pill" id="ver" hidden></span>
+<span class="wc"><button id="b-min" aria-label="Свернуть">—</button><button id="b-close" class="x" aria-label="Закрыть">✕</button></span>
 </div>
-<div class="dock">
-<div class="news" id="news"><h3>Новости обновлений</h3></div>
-<div class="act" id="act"></div>
+<div class="upd" id="upd"><span id="upd-t"></span><button class="btn" id="upd-b">Обновить лаунчер</button></div>
 </div>
+
+<div class="page p-home">
+<div class="hero">
+<div class="tag">Кооператив на двоих · вечная зима</div>
+<p>Двое альпинистов в закрытой долине Антарктиды. Держитесь вместе и не шумите у колокола.</p>
+</div>
+<div class="card" id="whatsnew" hidden></div>
+</div>
+<div class="page p-news"><div class="list" id="newslist"></div></div>
+<div class="page p-shots"><div class="shots" id="shotlist"></div><p class="mark" id="shotnote"></p></div>
+<div class="page p-set" id="settings"></div>
+
+<div class="dock" id="dock"></div>
+</div>
+<div class="zoom" id="zoom"></div>
+
 <script>
 {
+const LINKS = {discord: '', site: ''};
 const T = window.__TAURI__;
 const call = (c, a) => T.core.invoke(c, a);
-const act = document.getElementById('act');
+const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const gb = b => (b / 1e9).toLocaleString('ru-RU', {maximumFractionDigits: b < 1e9 ? 2 : 1}) + ' ГБ';
-const mb = b => (b / 1e6).toLocaleString('ru-RU', {maximumFractionDigits: 1}) + ' МБ/с';
+const mbs = b => (b / 1e6).toLocaleString('ru-RU', {maximumFractionDigits: 1}) + ' МБ/с';
 const left = s => !isFinite(s) || s <= 0 ? '—' : s < 90 ? Math.ceil(s) + ' с' : s < 5400 ? '~' + Math.ceil(s / 60) + ' мин' : '~' + (s / 3600).toFixed(1) + ' ч';
-let st = null, chk = null, lastErr = '';
+const when = ms => { if (!ms) return 'ещё не было'; const d = new Date(ms), n = new Date(); const t = d.toLocaleTimeString('ru-RU', {hour: '2-digit', minute: '2-digit'}); return d.toDateString() === n.toDateString() ? 'Сегодня, ' + t : d.toLocaleDateString('ru-RU', {day: 'numeric', month: 'long'}) + ', ' + t; };
+const bullets = t => String(t || '').split(/\n| \| |;\s*/).map(s => s.trim()).filter(Boolean);
+let st = null, chk = null, rel = null, sure = false;
+const dock = $('dock');
+const on = (id, fn) => { const e = $(id); if (e) e.onclick = fn; };
 
-function view(html) { act.innerHTML = html; }
-function on(id, fn) { const e = document.getElementById(id); if (e) e.onclick = fn; }
+// ---------- страницы ----------
+function page(p) {
+  document.body.dataset.page = p;
+  document.querySelectorAll('.rail [data-p]').forEach(b => b.dataset.p === p ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
+  if (p === 'shots') shots();
+  if (p === 'set') settings();
+  $('menu')?.classList.remove('on');
+}
+document.querySelectorAll('.rail [data-p]').forEach(b => b.onclick = () => page(b.dataset.p));
+for (const k of ['discord', 'site']) if (LINKS[k]) { $('l-' + k).hidden = false; $('l-' + k).onclick = () => call('open_url', {url: LINKS[k]}); }
 
-function news(items) {
-  const box = document.getElementById('news');
-  box.innerHTML = '<h3>Новости обновлений</h3>' + (items && items.length
-    ? items.slice(0, 3).map(n => `<article><time>${esc(n.date)} · ${esc(n.version)}</time><p>${esc(n.text)}</p></article>`).join('')
-    : '<article><p>Новостей пока нет.</p></article>');
+function server(ok, text) { $('dot').className = 'dot ' + (ok ? 'ok' : 'bad'); $('srv').textContent = text; }
+
+function renderNews(items) {
+  items = items || [];
+  const w = $('whatsnew');
+  if (items[0]) {
+    w.hidden = false;
+    w.innerHTML = `<h3>Что нового в ${esc(items[0].version)}</h3><ul>${bullets(items[0].text).slice(0, 4).map(b => `<li>${esc(b)}</li>`).join('')}</ul><button class="link" id="allnews">Все изменения →</button>`;
+    on('allnews', () => page('news'));
+  }
+  $('newslist').innerHTML = items.length ? items.map(n => `<div class="card note"><div><div class="v">${esc(n.version)}</div><div class="d">${esc(n.date)}</div></div><div><ul>${bullets(n.text).map(b => `<li>${esc(b)}</li>`).join('')}</ul></div></div>`).join('')
+    : '<div class="card">Новостей пока нет.</div>';
 }
 
+async function shots() {
+  let list = [];
+  try { list = await call('shots'); } catch (e) {}
+  const own = list.length > 0;
+  if (!own) list = ['shot4.jpg', 'shot2.jpg', 'shot3.jpg', 'shot1.jpg'];
+  $('shotlist').innerHTML = list.map(() => '<div class="shot"></div>').join('');
+  document.querySelectorAll('.shot').forEach((d, i) => { d.style.backgroundImage = `url("${list[i]}")`; d.onclick = () => { $('zoom').style.backgroundImage = `url("${list[i]}")`; $('zoom').classList.add('on'); }; });
+  $('shotnote').textContent = own ? '' : 'Пока здесь кадры заставки. Скриншоты из игры будут приходить вместе с обновлениями.';
+}
+$('zoom').onclick = () => $('zoom').classList.remove('on');
+
+// ---------- настройки ----------
+async function settings(msg) {
+  st = await call('status');
+  const sw = (id, v) => `<button class="sw ${v ? 'on' : ''}" id="${id}"></button>`;
+  const lim = [0, 2, 5, 10, 20, 50];
+  $('settings').innerHTML = `${msg ? `<div class="card" style="margin-bottom:12px">${esc(msg)}</div>` : ''}<div class="grid3">
+  <div class="card"><h3>Игра</h3>
+    <div class="opt"><span>Папка игры<small>${esc(st.install_dir || 'не выбрана')}</small></span><button class="mini" id="s-dir">Сменить</button></div>
+    <div class="opt"><span>Проверить файлы<small>Пересчитать хэши и докачать битые</small></span><button class="mini" id="s-verify">Проверить</button></div>
+    <div class="opt"><span>Удалить игру<small>${st.installed ? 'Версия ' + esc(st.installed) + ', ' + gb(st.size) + '. Сохранения останутся' : 'Игра не установлена'}</small></span><button class="mini danger" id="s-del" ${st.installed ? '' : 'disabled'}>Удалить</button></div>
+  </div>
+  <div class="card"><h3>Загрузка</h3>
+    <div class="opt"><span>Ограничить скорость<small>Чтобы не мешать игре друга</small></span><select id="s-lim">${lim.map(v => `<option value="${v}" ${v === st.limit_mbps ? 'selected' : ''}>${v ? v + ' МБ/с' : 'Без лимита'}</option>`).join('')}</select></div>
+    <div class="opt"><span>Обновлять игру сама<small>Сразу при запуске лаунчера</small></span>${sw('s-auto', st.auto_update)}</div>
+    <div class="opt"><span>Ключ доступа<small>${st.has_key ? 'fotw-••••••••' + esc(st.key_tail) : 'не указан'}</small></span><button class="mini" id="s-key">Сменить</button></div>
+  </div>
+  <div class="card"><h3>Лаунчер</h3>
+    <div class="opt"><span>Сворачивать при запуске игры</span>${sw('s-min', st.minimize_on_play)}</div>
+    <div class="opt"><span>Снег на фоне</span>${sw('s-snow', st.snow)}</div>
+    <div class="opt"><span>Версия ${esc(st.launcher)}<small id="s-lv">Обновляется сам</small></span><button class="mini" id="s-lcheck">Проверить</button></div>
+  </div></div>`;
+  const toggle = (id, key) => on(id, async () => { const v = !$(id).classList.contains('on'); await call('save_settings', {change: {[key]: v}}); $(id).classList.toggle('on', v); if (key === 'snow') snow(v); });
+  toggle('s-auto', 'auto_update'); toggle('s-min', 'minimize_on_play'); toggle('s-snow', 'snow');
+  $('s-lim').onchange = e => call('save_settings', {change: {limit_mbps: +e.target.value}});
+  on('s-dir', async () => {
+    const d = await T.dialog.open({directory: true, defaultPath: st.install_dir || st.default_dir});
+    if (!d) return;
+    try { await call('save_settings', {change: {install_dir: d}}); page('home'); refresh(); } catch (e) { settings(String(e)); }
+  });
+  on('s-key', () => setup());
+  on('s-verify', () => { page('home'); refresh(true); });
+  on('s-del', async () => {
+    if (!sure) { sure = true; $('s-del').textContent = 'Точно удалить?'; return; }
+    sure = false;
+    try { const f = await call('uninstall'); chk = null; await settings('Игра удалена, освобождено ' + gb(f) + '.'); idle(); } catch (e) { settings(String(e)); }
+  });
+  on('s-lcheck', async () => { $('s-lv').textContent = 'Проверяю…'; await launcher(); $('s-lv').textContent = rel ? 'Есть версия ' + rel.version : 'Это последняя версия'; });
+}
+
+// ---------- установка (папка и ключ) ----------
 async function setup(msg) {
-  const dir = st.install_dir || st.default_dir;
-  view(`<h2>${st.install_dir ? 'Настройки' : 'Установка игры'}</h2>
-    ${msg ? `<p class="sub bad">${esc(msg)}</p>` : ''}
-    <label for="dir">Папка игры (нужно около 8 ГБ)</label>
-    <div class="row"><input id="dir" value="${esc(dir)}"><button class="btn ghost" id="pick">Обзор…</button></div>
-    <label for="key">Личный ключ доступа${st.has_key ? ' (оставь пустым, чтобы не менять)' : ''}</label>
-    <div class="row"><input id="key" type="password" placeholder="fotw-…" autocomplete="off"></div>
-    <div class="row between" style="margin-top:12px"><span class="sub" id="space" style="margin:0"></span>
-    <span class="row">${st.install_dir ? '<button class="btn ghost" id="verify">Проверить файлы</button><button class="btn ghost" id="back">Назад</button>' : ''}<button class="btn" id="save">${st.install_dir ? 'СОХРАНИТЬ' : 'УСТАНОВИТЬ'}</button></span></div>`);
-  const showSpace = async () => {
-    const f = await call('free_space', {dir: document.getElementById('dir').value});
-    document.getElementById('space').innerHTML = f == null ? '' : `Свободно ${gb(f)} · ${f > 10e9 ? '<span class="ok">места хватает</span>' : '<span class="bad">может не хватить</span>'}`;
-  };
-  showSpace();
-  document.getElementById('dir').onchange = showSpace;
-  on('pick', async () => { const d = await T.dialog.open({directory: true, defaultPath: document.getElementById('dir').value}); if (d) { document.getElementById('dir').value = d; showSpace(); } });
-  on('back', () => refresh());
-  on('verify', () => refresh(true));
+  page('home');
+  st = await call('status');
+  const first = !st.install_dir;
+  dock.innerHTML = `<div><h3 style="font-size:20px">${first ? 'Установка игры' : 'Ключ доступа'}</h3>
+    ${msg ? `<div class="bad" style="font-size:14px">${esc(msg)}</div>` : ''}
+    ${first ? `<label for="dir">Папка игры (нужно около 8 ГБ) · <span id="space"></span></label><div class="row"><input id="dir" value="${esc(st.default_dir)}" style="flex:1"><button class="btn ghost" id="pick">Обзор…</button></div>` : ''}
+    <label for="key">Личный ключ доступа${st.has_key ? ' (оставь пустым, чтобы не менять)' : ''}</label><input id="key" type="password" placeholder="fotw-…" autocomplete="off"></div>
+    <div class="cta">${first ? '' : '<button class="btn ghost" id="cancel">Отмена</button>'}<button class="btn" id="save">${first ? 'УСТАНОВИТЬ' : 'СОХРАНИТЬ'}</button></div>`;
+  const space = async () => { if (!$('dir')) return; const f = await call('free_space', {dir: $('dir').value}); $('space').innerHTML = f == null ? '' : `свободно ${gb(f)} ${f > 10e9 ? '<span class="ok">✓</span>' : '<span class="bad">может не хватить</span>'}`; };
+  space(); if ($('dir')) $('dir').onchange = space;
+  on('pick', async () => { const d = await T.dialog.open({directory: true, defaultPath: $('dir').value}); if (d) { $('dir').value = d; space(); } });
+  on('cancel', () => refresh());
   on('save', async () => {
-    const key = document.getElementById('key').value.trim();
+    const key = $('key').value.trim();
     if (!st.has_key && !key) return setup('Вставь ключ, который тебе прислали.');
     if (key && !/^fotw-[0-9a-f]{48}$/.test(key)) return setup('Ключ выглядит неправильно: он начинается с fotw- и длиной 53 символа.');
-    try { await call('save_settings', {installDir: document.getElementById('dir').value.trim(), key: key || null}); }
-    catch (e) { return setup(String(e)); }
+    try { await call('save_settings', {change: {install_dir: $('dir') ? $('dir').value.trim() : null, key: key || null}}); } catch (e) { return setup(String(e)); }
     refresh();
   });
 }
 
+// ---------- нижняя панель ----------
+const info = () => `<div class="info"><span><b>${esc(st.installed || '—')}</b>установлено</span><span><b>${st.size ? gb(st.size) : '—'}</b>на диске</span><span><b>${esc(when(st.last_played))}</b>последняя игра</span></div>`;
+const playGame = () => call('play').then(async () => { st = await call('status'); }).catch(e => problem('Игра не запустилась', String(e), false));
+async function idle() {
+  st = await call('status');
+  if (!st.installed) { dock.innerHTML = `${info()}<div class="cta"><button class="btn play" id="inst">УСТАНОВИТЬ</button></div>`; return on('inst', () => refresh()); }
+  ready();
+}
+function ready() {
+  dock.innerHTML = `<div>${info()}</div><div class="cta"><div class="menu" id="menu"><button id="m-verify">Проверить файлы</button><button id="m-dir">Открыть папку игры</button><button id="m-news">Список изменений</button><button class="danger" id="m-del">Удалить игру</button></div><button class="btn play" id="play">ИГРАТЬ</button><button class="more" id="more" aria-label="Ещё">▾</button></div>`;
+  on('more', e => { e.stopPropagation(); $('menu').classList.toggle('on'); });
+  on('m-verify', () => refresh(true)); on('m-dir', () => call('open_dir').catch(() => {}));
+  on('m-news', () => page('news')); on('m-del', () => page('set'));
+  on('play', playGame);
+}
+function problem(title, msg, canPlay) {
+  dock.innerHTML = `<div><h3 style="font-size:20px">${esc(title)}</h3><div class="bad" style="font-size:14px;user-select:text">${esc(msg)}</div></div>
+    <div class="cta">${canPlay ? '<button class="btn ghost" id="play">Играть без обновления</button>' : ''}<button class="btn" id="retry">ПОВТОРИТЬ</button></div>`;
+  on('retry', () => refresh());
+  on('play', playGame);
+}
+function updateOffer() {
+  dock.innerHTML = `<div><h3 style="font-size:20px">Доступно обновление ${esc(chk.version)}</h3><div class="drow"><span>Изменилось ${chk.changed} из ${chk.files} файлов</span><span>скачать <b>${gb(chk.download_bytes)}</b> вместо ${gb(chk.total)}</span><span>установлена ${esc(chk.installed)}</span></div></div>
+    <div class="cta"><button class="btn ghost" id="play">Играть</button><button class="btn play" id="go">ОБНОВИТЬ</button></div>`;
+  on('go', start);
+  on('play', playGame);
+}
+function dlDock(title) {
+  dock.innerHTML = `<div><div class="drow"><span><b>${esc(title)}</b></span><span><b id="pc">0%</b></span><span><b id="sz">—</b></span><span><b id="sp">—</b></span><span>осталось <b id="eta">—</b></span></div>
+    <div class="prog"><i id="bar"></i></div><span class="drow file" id="fl">Подготовка…</span></div>
+    <div class="cta"><button class="btn ghost" id="pause">Пауза</button></div>`;
+  on('pause', () => call('pause'));
+}
+
 async function refresh(deep) {
   st = await call('status');
+  snow(st.snow);
   if (!st.install_dir || !st.has_key) return setup();
-  view(`<h2>${deep ? 'Проверяю файлы…' : 'Проверяю обновления…'}</h2><div class="prog"><i id="vbar" style="width:${deep ? 0 : 100}%"></i></div><p class="sub" id="vtxt" style="margin:0"></p>`);
+  if (st.busy) return dlDock('Скачивание');
+  dock.innerHTML = `<div><h3 style="font-size:20px">${deep ? 'Проверяю файлы…' : 'Проверяю обновления…'}</h3><div class="prog"><i id="vbar" style="width:${deep ? 0 : 100}%"></i></div><span class="drow" id="vtxt"></span></div><div></div>`;
   try { chk = await call('check', {deep: !!deep}); }
   catch (e) {
     const m = String(e);
-    if (m.startsWith('KEY:')) return setup(m.slice(4).trim());
+    if (m === 'BUSY') return dlDock('Скачивание');
+    if (m.startsWith('KEY:')) { server(true, 'Сервер в сети'); return setup(m.slice(4).trim()); }
+    server(false, 'Сервер недоступен');
     return problem('Нет связи с сервером', m, !!st.installed);
   }
-  news(chk.news);
+  server(true, 'Сервер в сети');
+  $('ver').hidden = false; $('ver').textContent = 'Альфа ' + chk.version;
+  renderNews(chk.news);
   if (chk.download_bytes === 0 && chk.changed === 0) return ready();
-  if (!chk.installed) return start();
-  view(`<h2>Доступно обновление ${esc(chk.version)}</h2>
-    <p class="sub">Изменилось ${chk.changed} из ${chk.files} файлов · скачать ${gb(chk.download_bytes)} вместо ${gb(chk.total)}</p>
-    <div class="row between"><span class="sub" style="margin:0">Установлена ${esc(chk.installed)}</span><button class="btn" id="go">ОБНОВИТЬ</button></div>`);
-  on('go', start);
-}
-
-function ready() {
-  view(`<div class="row between"><div><h2>Готово к игре</h2><p class="sub" style="margin:0">Версия ${esc(chk.version)} · <span class="ok">файлы на месте</span></p></div><button class="btn big" id="play">ИГРАТЬ</button></div>`);
-  on('play', async () => { try { await call('play'); } catch (e) { problem('Игра не запустилась', String(e), true); } });
-}
-
-function problem(title, msg, canPlay) {
-  view(`<h2>${esc(title)}</h2><p class="sub">${esc(msg)}</p><div class="row between">
-    ${canPlay ? '<button class="btn ghost" id="play">Играть без обновления</button>' : '<span></span>'}<button class="btn" id="retry">ПОВТОРИТЬ</button></div>`);
-  on('retry', () => refresh());
-  on('play', () => call('play').catch(e => problem('Игра не запустилась', String(e), false)));
+  if (!chk.installed || st.auto_update) return start();
+  updateOffer();
 }
 
 async function start() {
-  view(`<h2>Скачивание версии ${esc(chk.version)}</h2><div class="prog"><i id="bar" style="width:0%"></i></div>
-    <div class="stats"><span><b id="pc">0%</b>готово</span><span><b id="sz">0 / ${gb(chk.download_bytes)}</b>скачано</span><span><b id="sp">—</b>скорость</span><span><b id="eta">—</b>осталось</span></div>
-    <div class="row between" style="margin-top:12px"><span class="sub file" id="fl" style="margin:0;flex:1"></span><button class="btn ghost" id="pause">Пауза</button></div>`);
-  on('pause', () => call('pause'));
+  dlDock(chk.installed ? 'Обновление ' + chk.version : 'Скачивание ' + chk.version);
   try { await call('start'); } catch (e) { problem('Не удалось начать', String(e), false); }
 }
 
 T.event.listen('progress', ({payload: p}) => {
-  const bar = document.getElementById('bar'); if (!bar) return;
+  if (!$('bar')) dlDock('Скачивание');
   const pct = p.total ? p.done / p.total * 100 : 100;
-  bar.style.width = pct.toFixed(1) + '%';
-  document.getElementById('pc').textContent = Math.floor(pct) + '%';
-  document.getElementById('sz').textContent = `${gb(p.done)} / ${gb(p.total)}`;
-  document.getElementById('sp').textContent = p.speed ? mb(p.speed) : '—';
-  document.getElementById('eta').textContent = p.speed ? left((p.total - p.done) / p.speed) : '—';
-  document.getElementById('fl').innerHTML = p.retry
-    ? `<span class="bad">Связь потеряна, повторяю… Ничего не пропало, продолжим с того же места.</span>`
-    : `Файл ${p.index} из ${p.count} · ${esc(p.file)}`;
+  $('bar').style.width = pct.toFixed(1) + '%';
+  $('pc').textContent = Math.floor(pct) + '%';
+  $('sz').textContent = `${gb(p.done)} / ${gb(p.total)}`;
+  $('sp').textContent = p.speed ? mbs(p.speed) : '—';
+  $('eta').textContent = p.speed ? left((p.total - p.done) / p.speed) : '—';
+  $('fl').innerHTML = p.retry ? `<span class="bad">Связь потеряна, повторяю… Ничего не пропало, продолжим с того же места.</span>` : `Файл ${p.index} из ${p.count} · ${esc(p.file)}`;
 });
 T.event.listen('verify', ({payload: [d, t]}) => {
-  const b = document.getElementById('vbar'); if (!b) return;
-  b.style.width = (t ? d / t * 100 : 0).toFixed(1) + '%';
-  document.getElementById('vtxt').textContent = `${gb(d)} из ${gb(t)}`;
+  if (!$('vbar')) return;
+  $('vbar').style.width = (t ? d / t * 100 : 0).toFixed(1) + '%';
+  $('vtxt').textContent = `${gb(d)} из ${gb(t)}`;
 });
 T.event.listen('finished', ({payload: r}) => {
   if (r === 'done') return refresh();
   if (r === 'paused') {
-    view(`<h2>Пауза</h2><p class="sub">Скачанное сохранено, продолжим с того же места.</p><div class="row between"><span></span><button class="btn" id="go">ПРОДОЛЖИТЬ</button></div>`);
+    dock.innerHTML = `<div><h3 style="font-size:20px">Пауза</h3><div class="drow">Скачанное сохранено, продолжим с того же места.</div></div><div class="cta"><button class="btn" id="go">ПРОДОЛЖИТЬ</button></div>`;
     return on('go', () => refresh());
   }
   const m = r.replace(/^error:/, '');
   if (m.startsWith('KEY:')) return setup(m.slice(4).trim());
   problem('Скачивание остановилось', m, false);
 });
+T.event.listen('game_exit', ({payload: code}) => problem('Игра сразу закрылась', `Код выхода ${code}. Попробуй «Проверить файлы» в меню у кнопки «Играть».`, true));
 
-T.event.listen('game_exit', ({payload: code}) => problem('Игра сразу закрылась', `Код выхода ${code}. Попробуй «Проверить файлы» в настройках.`, true));
-on('b-set', async () => { st = await call('status'); setup(); });
-on('b-dir', () => call('open_dir').catch(() => {}));
+// ---------- обновление лаунчера ----------
+async function launcher() {
+  try { rel = await call('launcher_check'); } catch (e) { rel = null; }
+  if (!rel) return $('upd').classList.remove('on');
+  $('upd-t').textContent = `Вышла новая версия лаунчера ${rel.version}${rel.notes ? ': ' + rel.notes : '.'}`;
+  $('upd').classList.add('on');
+}
+on('upd-b', async () => {
+  $('upd-b').disabled = true; $('upd-b').textContent = 'Скачиваю…';
+  try { await call('launcher_update'); } catch (e) { $('upd-t').textContent = String(e); $('upd-b').disabled = false; $('upd-b').textContent = 'Повторить'; }
+});
+
 on('b-min', () => T.window.getCurrentWindow().minimize());
 on('b-close', () => T.window.getCurrentWindow().close());
-document.addEventListener('contextmenu', e => { if (!e.target.closest('input,p')) e.preventDefault(); });
+document.addEventListener('contextmenu', e => { if (!e.target.closest('input,li,.bad')) e.preventDefault(); });
+document.addEventListener('click', e => { if (!e.target.closest('#menu,#more')) $('menu')?.classList.remove('on'); });
 
-const c = document.getElementById('snow'), x = c.getContext('2d'); let W, H, f = [];
-function size() { W = c.width = innerWidth; H = c.height = innerHeight; f = Array.from({length: Math.round(W * H / 5000)}, () => ({x: Math.random() * W, y: Math.random() * H, r: Math.random() * 1.8 + .4, v: Math.random() * 1.2 + .5})); }
+// ---------- снег ----------
+const c = $('snow'), x = c.getContext('2d'); let W, H, f = [], snowing = true, raf = 0;
+function size() { W = c.width = innerWidth; H = c.height = innerHeight; f = Array.from({length: Math.round(W * H / 4500)}, () => ({x: Math.random() * W, y: Math.random() * H, r: Math.random() * 1.8 + .4, v: Math.random() * 1.2 + .5})); }
+function tick() { x.clearRect(0, 0, W, H); if (!snowing) return; x.fillStyle = 'rgba(230,235,240,.7)'; for (const p of f) { p.y += p.v; p.x += p.v * .9; if (p.y > H || p.x > W) { p.y = -4; p.x = Math.random() * W - H * .3; } x.fillRect(p.x, p.y, p.r * 2.2, p.r); } raf = requestAnimationFrame(tick); }
+function snow(v) { if (v === snowing && raf) return; snowing = v; cancelAnimationFrame(raf); raf = 0; tick(); }
 addEventListener('resize', size); size();
-(function tick() { x.clearRect(0, 0, W, H); x.fillStyle = 'rgba(230,235,240,.7)'; for (const p of f) { p.y += p.v; p.x += p.v * .9; if (p.y > H || p.x > W) { p.y = -4; p.x = Math.random() * W - H * .3; } x.fillRect(p.x, p.y, p.r * 2.2, p.r); } requestAnimationFrame(tick); })();
 
-news([]);
+renderNews([]);
 refresh();
+launcher();
+setInterval(launcher, 3 * 3600 * 1000);
 }
 </script>
 </body>

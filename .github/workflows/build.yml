@@ -49,14 +49,24 @@ jobs:
           fi
           cp target/release/fotw-publish.exe publish.example.toml out/
           cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: fotw-launcher
-          path: out/
       - name: Версия
         id: ver
         shell: bash
         run: echo "v=v$(grep -m1 '"version"' launcher/src-tauri/tauri.conf.json | sed -E 's/.*"([0-9.]+)".*/\1/')" >> "$GITHUB_OUTPUT"
+      - name: Подпись обновления лаунчера
+        if: steps.cfg.outputs.launcher == 'true'
+        shell: bash
+        env:
+          LAUNCHER_SIGNING_KEY: ${{ secrets.LAUNCHER_SIGNING_KEY }}
+        run: |
+          if [ -z "$LAUNCHER_SIGNING_KEY" ]; then echo "::warning::нет секрета LAUNCHER_SIGNING_KEY: latest.json не создан"; exit 0; fi
+          V="${{ steps.ver.outputs.v }}"
+          target/release/fotw-publish.exe sign-launcher out/FOTW-Launcher-Setup.exe "$V" "https://github.com/${{ github.repository }}/releases/download/$V/FOTW-Launcher-Setup.exe"
+          cat out/latest.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fotw-launcher
+          path: out/
       - name: Релиз
         if: steps.cfg.outputs.launcher == 'true'
         uses: softprops/action-gh-release@v2

@@ -12,3 +12,6 @@ fotw-publish — выкладка сборок Fallen of the Wild в Cloudflare 
   fotw-publish gc                 Удалить из R2 файлы старых версий (освободить место)
 
 Настройки: publish.toml рядом с программой (account_id, access_key_id, secret_access_key).
+
+  fotw-publish keygen-launcher    Ключ подписи обновлений лаунчера (один раз)
+  fotw-publish version            Версия программы
