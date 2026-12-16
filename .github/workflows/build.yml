@@ -1,0 +1,59 @@
+name: build
+
+# Сборка только по тегу v* или вручную, чтобы не тратить минуты Actions.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Готов ли лаунчер (открытый ключ и адрес сервера)
+        id: cfg
+        shell: bash
+        run: |
+          if grep -Eq '^[A-Za-z0-9+/]{43}=$' launcher/src-tauri/signing.pub && ! grep -q 'CHANGE-ME' launcher/src-tauri/server.txt; then
+            echo "launcher=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::signing.pub или server.txt не заполнены: собираю только fotw-publish"
+            echo "launcher=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            launcher/src-tauri -> target
+      - name: Тесты ядра
+        run: cargo test -p fotw-core
+      - name: Инструмент публикации
+        run: cargo build --release -p fotw-publish
+      - name: Лаунчер
+        if: steps.cfg.outputs.launcher == 'true'
+        working-directory: launcher
+        run: npx --yes @tauri-apps/cli@2 build
+      - name: Собрать файлы
+        shell: bash
+        run: |
+          mkdir out
+          if [ "${{ steps.cfg.outputs.launcher }}" = "true" ]; then
+            cp launcher/src-tauri/target/release/fotw-launcher.exe "out/Fallen of the Wild Launcher.exe"
+            cp launcher/src-tauri/target/release/bundle/nsis/*.exe out/
+          fi
+          cp target/release/fotw-publish.exe publish.example.toml out/
+          cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fotw-launcher
+          path: out/
+      - name: Релиз
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/*

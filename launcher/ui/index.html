@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Fallen of the Wild</title>
+<style>
+@font-face{font-family:Oswald;font-weight:400;src:url(fonts/oswald-cyrillic-400-normal.woff2) format("woff2");unicode-range:U+0400-04FF}
+@font-face{font-family:Oswald;font-weight:400;src:url(fonts/oswald-latin-400-normal.woff2) format("woff2")}
+@font-face{font-family:Oswald;font-weight:600;src:url(fonts/oswald-cyrillic-600-normal.woff2) format("woff2");unicode-range:U+0400-04FF}
+@font-face{font-family:Oswald;font-weight:600;src:url(fonts/oswald-latin-600-normal.woff2) format("woff2")}
+@font-face{font-family:Fira;font-weight:400;src:url(fonts/fira-sans-cyrillic-400-normal.woff2) format("woff2");unicode-range:U+0400-04FF}
+@font-face{font-family:Fira;font-weight:400;src:url(fonts/fira-sans-latin-400-normal.woff2) format("woff2")}
+@font-face{font-family:Fira;font-weight:600;src:url(fonts/fira-sans-cyrillic-600-normal.woff2) format("woff2");unicode-range:U+0400-04FF}
+@font-face{font-family:Fira;font-weight:600;src:url(fonts/fira-sans-latin-600-normal.woff2) format("woff2")}
+:root{--panel:rgba(12,17,24,.8);--ink:#e9e4d8;--mute:#9aa6b2;--cold:#5d7083;--red:#d9452b;--line:rgba(233,228,216,.14)}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0;overflow:hidden;user-select:none}
+body{background:#0d131a url(bg_title.jpg) center 18%/cover no-repeat;color:var(--ink);font:15px/1.5 Fira,"Segoe UI",sans-serif}
+body::after{content:"";position:fixed;inset:0;background:linear-gradient(180deg,rgba(8,12,17,.55) 0,transparent 16%,transparent 46%,rgba(8,12,17,.93) 78%);pointer-events:none}
+h2,h3{font-family:Oswald,Impact,sans-serif;font-weight:600;line-height:1.1;margin:0}
+canvas{position:fixed;inset:0;width:100%;height:100%;z-index:1;pointer-events:none}
+.bar{position:fixed;z-index:3;top:0;left:0;right:0;display:flex;align-items:center;gap:12px;padding:8px 10px 8px 14px;font-size:13px;color:var(--mute)}
+.bar img{height:26px;border-radius:3px;pointer-events:none}
+.bar b{color:var(--ink);font:400 14px Oswald,sans-serif;letter-spacing:.12em;pointer-events:none}
+.bar nav{margin-left:auto;display:flex;gap:4px}
+.bar button{background:none;border:0;color:var(--mute);font:inherit;padding:6px 10px;border-radius:4px;cursor:pointer}
+.bar button:hover{color:var(--ink);background:rgba(255,255,255,.06)}
+.bar .x:hover{background:var(--red);color:#fff}
+.dock{position:fixed;z-index:2;left:0;right:0;bottom:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:22px;padding:18px 22px 20px;align-items:end}
+.news h3{font-size:15px;color:var(--mute);font-weight:400;margin-bottom:4px}
+.news article{background:var(--panel);border-left:2px solid var(--cold);padding:8px 12px;margin-top:8px;border-radius:0 6px 6px 0}
+.news article:first-of-type{border-left-color:var(--red)}
+.news time{font-size:13px;color:var(--mute)}
+.news p{margin:2px 0 0;font-size:14px;line-height:1.35;user-select:text}
+.act{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px 18px;backdrop-filter:blur(4px)}
+.act h2{font-size:22px;margin-bottom:6px}
+.sub{color:var(--mute);font-size:14px;margin:0 0 12px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.between{justify-content:space-between}
+input{flex:1 1 220px;font:15px Fira,sans-serif;color:var(--ink);background:#0a0e13;border:1px solid var(--line);border-radius:6px;padding:0 12px;min-height:42px;user-select:text}
+input:focus,button:focus-visible{outline:2px solid #fff;outline-offset:1px}
+label{display:block;font-size:13px;color:var(--mute);margin:10px 0 4px}
+.btn{font:600 18px Oswald,sans-serif;letter-spacing:.06em;color:#fff;background:var(--red);border:0;border-radius:6px;padding:0 26px;min-height:46px;cursor:pointer}
+.btn:hover{filter:brightness(1.1)}.btn:disabled{opacity:.5;cursor:default}
+.ghost{background:transparent;border:1px solid var(--line);color:var(--ink);font-size:15px}
+.big{font-size:26px;padding:0 54px;min-height:60px}
+.prog{height:10px;background:#0a0e13;border-radius:5px;overflow:hidden;margin:10px 0 8px;border:1px solid var(--line)}
+.prog i{display:block;height:100%;background:linear-gradient(90deg,#a8321f,var(--red));transition:width .3s}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;font-size:13px;color:var(--mute)}
+.stats b{display:block;color:var(--ink);font-size:16px;font-weight:600}
+.ok{color:#9fc4a0}.bad{color:#f0a090}
+.file{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+</style>
+</head>
+<body>
+<canvas id="snow"></canvas>
+<div class="bar" data-tauri-drag-region>
+<img src="logo.jpg" alt=""><b>RAMVERIC STUDIOS</b>
+<nav><button id="b-set">Настройки</button><button id="b-dir">Папка игры</button><button id="b-min" aria-label="Свернуть">—</button><button id="b-close" class="x" aria-label="Закрыть">✕</button></nav>
+</div>
+<div class="dock">
+<div class="news" id="news"><h3>Новости обновлений</h3></div>
+<div class="act" id="act"></div>
+</div>
+<script>
+{
+const T = window.__TAURI__;
+const call = (c, a) => T.core.invoke(c, a);
+const act = document.getElementById('act');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const gb = b => (b / 1e9).toLocaleString('ru-RU', {maximumFractionDigits: b < 1e9 ? 2 : 1}) + ' ГБ';
+const mb = b => (b / 1e6).toLocaleString('ru-RU', {maximumFractionDigits: 1}) + ' МБ/с';
+const left = s => !isFinite(s) || s <= 0 ? '—' : s < 90 ? Math.ceil(s) + ' с' : s < 5400 ? '~' + Math.ceil(s / 60) + ' мин' : '~' + (s / 3600).toFixed(1) + ' ч';
+let st = null, chk = null, lastErr = '';
+
+function view(html) { act.innerHTML = html; }
+function on(id, fn) { const e = document.getElementById(id); if (e) e.onclick = fn; }
+
+function news(items) {
+  const box = document.getElementById('news');
+  box.innerHTML = '<h3>Новости обновлений</h3>' + (items && items.length
+    ? items.slice(0, 3).map(n => `<article><time>${esc(n.date)} · ${esc(n.version)}</time><p>${esc(n.text)}</p></article>`).join('')
+    : '<article><p>Новостей пока нет.</p></article>');
+}
+
+async function setup(msg) {
+  const dir = st.install_dir || st.default_dir;
+  view(`<h2>${st.install_dir ? 'Настройки' : 'Установка игры'}</h2>
+    ${msg ? `<p class="sub bad">${esc(msg)}</p>` : ''}
+    <label for="dir">Папка игры (нужно около 8 ГБ)</label>
+    <div class="row"><input id="dir" value="${esc(dir)}"><button class="btn ghost" id="pick">Обзор…</button></div>
+    <label for="key">Личный ключ доступа${st.has_key ? ' (оставь пустым, чтобы не менять)' : ''}</label>
+    <div class="row"><input id="key" type="password" placeholder="fotw-…" autocomplete="off"></div>
+    <div class="row between" style="margin-top:12px"><span class="sub" id="space" style="margin:0"></span>
+    <span class="row">${st.install_dir ? '<button class="btn ghost" id="verify">Проверить файлы</button><button class="btn ghost" id="back">Назад</button>' : ''}<button class="btn" id="save">${st.install_dir ? 'СОХРАНИТЬ' : 'УСТАНОВИТЬ'}</button></span></div>`);
+  const showSpace = async () => {
+    const f = await call('free_space', {dir: document.getElementById('dir').value});
+    document.getElementById('space').innerHTML = f == null ? '' : `Свободно ${gb(f)} · ${f > 10e9 ? '<span class="ok">места хватает</span>' : '<span class="bad">может не хватить</span>'}`;
+  };
+  showSpace();
+  document.getElementById('dir').onchange = showSpace;
+  on('pick', async () => { const d = await T.dialog.open({directory: true, defaultPath: document.getElementById('dir').value}); if (d) { document.getElementById('dir').value = d; showSpace(); } });
+  on('back', () => refresh());
+  on('verify', () => refresh(true));
+  on('save', async () => {
+    const key = document.getElementById('key').value.trim();
+    if (!st.has_key && !key) return setup('Вставь ключ, который тебе прислали.');
+    if (key && !/^fotw-[0-9a-f]{48}$/.test(key)) return setup('Ключ выглядит неправильно: он начинается с fotw- и длиной 53 символа.');
+    try { await call('save_settings', {installDir: document.getElementById('dir').value.trim(), key: key || null}); }
+    catch (e) { return setup(String(e)); }
+    refresh();
+  });
+}
+
+async function refresh(deep) {
+  st = await call('status');
+  if (!st.install_dir || !st.has_key) return setup();
+  view(`<h2>${deep ? 'Проверяю файлы…' : 'Проверяю обновления…'}</h2><div class="prog"><i id="vbar" style="width:${deep ? 0 : 100}%"></i></div><p class="sub" id="vtxt" style="margin:0"></p>`);
+  try { chk = await call('check', {deep: !!deep}); }
+  catch (e) {
+    const m = String(e);
+    if (m.startsWith('KEY:')) return setup(m.slice(4).trim());
+    return problem('Нет связи с сервером', m, !!st.installed);
+  }
+  news(chk.news);
+  if (chk.download_bytes === 0 && chk.changed === 0) return ready();
+  if (!chk.installed) return start();
+  view(`<h2>Доступно обновление ${esc(chk.version)}</h2>
+    <p class="sub">Изменилось ${chk.changed} из ${chk.files} файлов · скачать ${gb(chk.download_bytes)} вместо ${gb(chk.total)}</p>
+    <div class="row between"><span class="sub" style="margin:0">Установлена ${esc(chk.installed)}</span><button class="btn" id="go">ОБНОВИТЬ</button></div>`);
+  on('go', start);
+}
+
+function ready() {
+  view(`<div class="row between"><div><h2>Готово к игре</h2><p class="sub" style="margin:0">Версия ${esc(chk.version)} · <span class="ok">файлы на месте</span></p></div><button class="btn big" id="play">ИГРАТЬ</button></div>`);
+  on('play', async () => { try { await call('play'); } catch (e) { problem('Игра не запустилась', String(e), true); } });
+}
+
+function problem(title, msg, canPlay) {
+  view(`<h2>${esc(title)}</h2><p class="sub">${esc(msg)}</p><div class="row between">
+    ${canPlay ? '<button class="btn ghost" id="play">Играть без обновления</button>' : '<span></span>'}<button class="btn" id="retry">ПОВТОРИТЬ</button></div>`);
+  on('retry', () => refresh());
+  on('play', () => call('play').catch(e => problem('Игра не запустилась', String(e), false)));
+}
+
+async function start() {
+  view(`<h2>Скачивание версии ${esc(chk.version)}</h2><div class="prog"><i id="bar" style="width:0%"></i></div>
+    <div class="stats"><span><b id="pc">0%</b>готово</span><span><b id="sz">0 / ${gb(chk.download_bytes)}</b>скачано</span><span><b id="sp">—</b>скорость</span><span><b id="eta">—</b>осталось</span></div>
+    <div class="row between" style="margin-top:12px"><span class="sub file" id="fl" style="margin:0;flex:1"></span><button class="btn ghost" id="pause">Пауза</button></div>`);
+  on('pause', () => call('pause'));
+  try { await call('start'); } catch (e) { problem('Не удалось начать', String(e), false); }
+}
+
+T.event.listen('progress', ({payload: p}) => {
+  const bar = document.getElementById('bar'); if (!bar) return;
+  const pct = p.total ? p.done / p.total * 100 : 100;
+  bar.style.width = pct.toFixed(1) + '%';
+  document.getElementById('pc').textContent = Math.floor(pct) + '%';
+  document.getElementById('sz').textContent = `${gb(p.done)} / ${gb(p.total)}`;
+  document.getElementById('sp').textContent = p.speed ? mb(p.speed) : '—';
+  document.getElementById('eta').textContent = p.speed ? left((p.total - p.done) / p.speed) : '—';
+  document.getElementById('fl').innerHTML = p.retry
+    ? `<span class="bad">Связь потеряна, повторяю… Ничего не пропало, продолжим с того же места.</span>`
+    : `Файл ${p.index} из ${p.count} · ${esc(p.file)}`;
+});
+T.event.listen('verify', ({payload: [d, t]}) => {
+  const b = document.getElementById('vbar'); if (!b) return;
+  b.style.width = (t ? d / t * 100 : 0).toFixed(1) + '%';
+  document.getElementById('vtxt').textContent = `${gb(d)} из ${gb(t)}`;
+});
+T.event.listen('finished', ({payload: r}) => {
+  if (r === 'done') return refresh();
+  if (r === 'paused') {
+    view(`<h2>Пауза</h2><p class="sub">Скачанное сохранено, продолжим с того же места.</p><div class="row between"><span></span><button class="btn" id="go">ПРОДОЛЖИТЬ</button></div>`);
+    return on('go', () => refresh());
+  }
+  const m = r.replace(/^error:/, '');
+  if (m.startsWith('KEY:')) return setup(m.slice(4).trim());
+  problem('Скачивание остановилось', m, false);
+});
+
+on('b-set', async () => { st = await call('status'); setup(); });
+on('b-dir', () => call('open_dir').catch(() => {}));
+on('b-min', () => T.window.getCurrentWindow().minimize());
+on('b-close', () => T.window.getCurrentWindow().close());
+document.addEventListener('contextmenu', e => { if (!e.target.closest('input,p')) e.preventDefault(); });
+
+const c = document.getElementById('snow'), x = c.getContext('2d'); let W, H, f = [];
+function size() { W = c.width = innerWidth; H = c.height = innerHeight; f = Array.from({length: Math.round(W * H / 5000)}, () => ({x: Math.random() * W, y: Math.random() * H, r: Math.random() * 1.8 + .4, v: Math.random() * 1.2 + .5})); }
+addEventListener('resize', size); size();
+(function tick() { x.clearRect(0, 0, W, H); x.fillStyle = 'rgba(230,235,240,.7)'; for (const p of f) { p.y += p.v; p.x += p.v * .9; if (p.y > H || p.x > W) { p.y = -4; p.x = Math.random() * W - H * .3; } x.fillRect(p.x, p.y, p.r * 2.2, p.r); } requestAnimationFrame(tick); })();
+
+news([]);
+refresh();
+}
+</script>
+</body>
+</html>

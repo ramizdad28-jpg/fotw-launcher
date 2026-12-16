@@ -1,0 +1,332 @@
+//! fotw-publish: выкладывает сборку игры в Cloudflare R2 и управляет ключами игроков.
+//!
+//!   fotw-publish keygen                       создать ключ подписи (один раз)
+//!   fotw-publish upload <папка> --version 0.0.3 --exe FallenOfTheWild.exe [--news "текст"] [--channel alpha]
+//!   fotw-publish add-key <имя>                выдать игроку личный ключ доступа
+//!   fotw-publish revoke-key <имя>             отозвать ключ
+//!   fotw-publish keys                         список ключей
+//!   fotw-publish gc [--channels alpha]        удалить старые файлы, не нужные текущей версии
+//!
+//! Настройки берутся из publish.toml рядом с программой (см. README).
+
+use anyhow::{anyhow, bail, Context, Result};
+use fotw_core::{hash_file, seal, Envelope, FileEntry, Manifest, NewsItem, STATE_DIR};
+use rand_core::RngCore;
+use s3::{creds::Credentials, Bucket, Region};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Deserialize)]
+struct Config {
+    account_id: String,
+    access_key_id: String,
+    secret_access_key: String,
+    #[serde(default = "default_bucket")]
+    bucket: String,
+    #[serde(default = "default_key_file")]
+    signing_key_file: String,
+}
+fn default_bucket() -> String {
+    "fotw-builds".into()
+}
+fn default_key_file() -> String {
+    "signing.key".into()
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct Keys {
+    keys: BTreeMap<String, KeyInfo>,
+}
+#[derive(Serialize, Deserialize)]
+struct KeyInfo {
+    name: String,
+    created: String,
+    #[serde(default)]
+    revoked: bool,
+}
+
+const KEYS_PATH: &str = "_admin/keys.json";
+
+fn here() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+        .unwrap_or_else(|| ".".into())
+}
+
+fn find(name: &str) -> PathBuf {
+    let cwd = PathBuf::from(name);
+    if cwd.exists() {
+        cwd
+    } else {
+        here().join(name)
+    }
+}
+
+fn load_config() -> Result<Config> {
+    let p = find("publish.toml");
+    let s = std::fs::read_to_string(&p)
+        .with_context(|| format!("нет файла настроек {} (см. README)", p.display()))?;
+    Ok(toml::from_str(&s)?)
+}
+
+fn bucket(c: &Config) -> Result<Box<Bucket>> {
+    let creds = Credentials::new(Some(&c.access_key_id), Some(&c.secret_access_key), None, None, None)?;
+    Ok(Bucket::new(&c.bucket, Region::R2 { account_id: c.account_id.clone() }, creds)?.with_path_style())
+}
+
+fn today() -> String {
+    // Дата без внешних библиотек: дни от эпохи -> гражданская дата.
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let z = secs / 86400 + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+fn arg(args: &[String], name: &str) -> Option<String> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
+}
+
+#[tokio::main]
+async fn main() {
+    if let Err(e) = run().await {
+        eprintln!("Ошибка: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+async fn run() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("keygen") => keygen(),
+        Some("upload") => upload(&args).await,
+        Some("add-key") => add_key(args.get(1).ok_or(anyhow!("укажи имя игрока"))?).await,
+        Some("revoke-key") => revoke_key(args.get(1).ok_or(anyhow!("укажи имя игрока"))?).await,
+        Some("keys") => list_keys().await,
+        Some("gc") => gc(arg(&args, "--channels").unwrap_or_else(|| "alpha".into())).await,
+        _ => {
+            println!("{}", include_str!("usage.txt"));
+            Ok(())
+        }
+    }
+}
+
+fn keygen() -> Result<()> {
+    let p = find("signing.key");
+    if p.exists() {
+        bail!("{} уже есть. Не перезаписываю: старые лаунчеры перестанут принимать обновления.", p.display());
+    }
+    let (sk, pk) = fotw_core::generate_key();
+    std::fs::write(&p, &sk)?;
+    println!("Ключ подписи сохранён в {}. Храни его в секрете и сделай резервную копию.", p.display());
+    println!("Открытый ключ (вставь в launcher/src-tauri/signing.pub в репозитории):\n{pk}");
+    Ok(())
+}
+
+fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    for e in std::fs::read_dir(dir)? {
+        let e = e?;
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().to_string();
+        if e.file_type()?.is_dir() {
+            if name != STATE_DIR {
+                walk(root, &p, out)?;
+            }
+        } else if !name.ends_with(".pdb") && !name.ends_with(".fotwpart") {
+            out.push(p);
+        }
+    }
+    Ok(())
+}
+
+async fn upload(args: &[String]) -> Result<()> {
+    let dir = PathBuf::from(args.get(1).ok_or(anyhow!("укажи папку сборки"))?);
+    let version = arg(args, "--version").ok_or(anyhow!("укажи --version"))?;
+    let exe = arg(args, "--exe").ok_or(anyhow!("укажи --exe (путь к .exe игры внутри папки)"))?;
+    let channel = arg(args, "--channel").unwrap_or_else(|| "alpha".into());
+    let cfg = load_config()?;
+    let secret = std::fs::read_to_string(find(&cfg.signing_key_file))
+        .context("нет signing.key: сначала выполни `fotw-publish keygen`")?;
+    let b = bucket(&cfg)?;
+
+    let mut paths = vec![];
+    walk(&dir, &dir, &mut paths)?;
+    paths.sort();
+    let total: u64 = paths.iter().map(|p| p.metadata().map(|m| m.len()).unwrap_or(0)).sum();
+    println!("Файлов: {}, всего {:.2} ГБ. Считаю хэши…", paths.len(), total as f64 / 1e9);
+
+    let mut files = vec![];
+    for p in &paths {
+        let rel = p.strip_prefix(&dir)?.to_string_lossy().replace('\\', "/");
+        let size = p.metadata()?.len();
+        let sha = hash_file(p, &mut |_| {}).await?;
+        files.push(FileEntry { path: rel, size, sha256: sha });
+    }
+    let exe = exe.replace('\\', "/");
+    if !files.iter().any(|f| f.path == exe) {
+        bail!("в папке нет {exe}");
+    }
+
+    let mut sent = 0u64;
+    let mut seen = std::collections::HashSet::new();
+    for (p, f) in paths.iter().zip(&files) {
+        if !seen.insert(f.sha256.clone()) {
+            continue;
+        }
+        let key = format!("objects/{}", f.sha256);
+        if let Ok((h, 200)) = b.head_object(&key).await {
+            if h.content_length == Some(f.size as i64) {
+                continue;
+            }
+        }
+        println!("Загружаю {} ({:.1} МБ)", f.path, f.size as f64 / 1e6);
+        let mut rd = tokio::fs::File::open(p).await?;
+        let r = b.put_object_stream(&mut rd, &key).await?;
+        if r.status_code() != 200 {
+            bail!("R2 ответил {} на {}", r.status_code(), f.path);
+        }
+        sent += f.size;
+    }
+
+    let mpath = format!("channels/{channel}/manifest");
+    let mut news: Vec<NewsItem> = vec![];
+    if let Ok(r) = b.get_object(&mpath).await {
+        if r.status_code() == 200 {
+            if let Ok(env) = serde_json::from_slice::<Envelope>(r.bytes()) {
+                if let Ok(bytes) = base64_decode(&env.m) {
+                    if let Ok(old) = serde_json::from_slice::<Manifest>(&bytes) {
+                        news = old.news;
+                    }
+                }
+            }
+        }
+    }
+    if let Some(text) = arg(args, "--news") {
+        news.insert(0, NewsItem { date: today(), version: version.clone(), text });
+    }
+    news.truncate(10);
+    let m = Manifest {
+        version: version.clone(),
+        channel: channel.clone(),
+        created: today(),
+        exe,
+        args: vec![],
+        news,
+        files,
+    };
+    let env = seal(&secret, &m)?;
+    let r = b
+        .put_object_with_content_type(&mpath, &serde_json::to_vec(&env)?, "application/json")
+        .await?;
+    if r.status_code() != 200 {
+        bail!("не удалось записать манифест: {}", r.status_code());
+    }
+    println!(
+        "Готово: версия {version} в канале {channel}. Загружено {:.2} ГБ, остальное уже было на сервере.",
+        sent as f64 / 1e9
+    );
+    Ok(())
+}
+
+fn base64_decode(s: &str) -> Result<Vec<u8>> {
+    use fotw_core::B64Engine;
+    Ok(fotw_core::B64.decode(s)?)
+}
+
+async fn load_keys(b: &Bucket) -> Result<Keys> {
+    match b.get_object(KEYS_PATH).await {
+        Ok(r) if r.status_code() == 200 => Ok(serde_json::from_slice(r.bytes())?),
+        _ => Ok(Keys::default()),
+    }
+}
+
+async fn save_keys(b: &Bucket, k: &Keys) -> Result<()> {
+    let r = b
+        .put_object_with_content_type(KEYS_PATH, &serde_json::to_vec_pretty(k)?, "application/json")
+        .await?;
+    if r.status_code() != 200 {
+        bail!("не удалось сохранить ключи: {}", r.status_code());
+    }
+    Ok(())
+}
+
+async fn add_key(name: &str) -> Result<()> {
+    let b = bucket(&load_config()?)?;
+    let mut k = load_keys(&b).await?;
+    if k.keys.values().any(|v| v.name == name && !v.revoked) {
+        bail!("у {name} уже есть действующий ключ. Сначала revoke-key {name}.");
+    }
+    let mut raw = [0u8; 24];
+    rand_core::OsRng.fill_bytes(&mut raw);
+    let token = format!("fotw-{}", hex::encode(raw));
+    let hash = hex::encode(Sha256::digest(token.as_bytes()));
+    k.keys.insert(hash, KeyInfo { name: name.into(), created: today(), revoked: false });
+    save_keys(&b, &k).await?;
+    println!("Ключ для {name} (показывается один раз, передай лично):\n{token}");
+    Ok(())
+}
+
+async fn revoke_key(name: &str) -> Result<()> {
+    let b = bucket(&load_config()?)?;
+    let mut k = load_keys(&b).await?;
+    let mut n = 0;
+    for v in k.keys.values_mut().filter(|v| v.name == name && !v.revoked) {
+        v.revoked = true;
+        n += 1;
+    }
+    if n == 0 {
+        bail!("действующих ключей у {name} нет");
+    }
+    save_keys(&b, &k).await?;
+    println!("Ключ {name} отозван. Через минуту он перестанет работать.");
+    Ok(())
+}
+
+async fn list_keys() -> Result<()> {
+    let b = bucket(&load_config()?)?;
+    for v in load_keys(&b).await?.keys.values() {
+        println!("{:<20} {}  {}", v.name, v.created, if v.revoked { "отозван" } else { "действует" });
+    }
+    Ok(())
+}
+
+/// Удаляет из R2 файлы, на которые не ссылается ни один манифест из --channels (через запятую).
+async fn gc(channels: String) -> Result<()> {
+    let b = bucket(&load_config()?)?;
+    let pk_less = std::collections::HashSet::<String>::new();
+    let mut keep = pk_less;
+    for ch in channels.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let r = b.get_object(format!("channels/{ch}/manifest")).await?;
+        if r.status_code() != 200 {
+            bail!("нет манифеста канала {ch}: ничего не удаляю");
+        }
+        let env: Envelope = serde_json::from_slice(r.bytes())?;
+        let m: Manifest = serde_json::from_slice(&base64_decode(&env.m)?)?;
+        keep.extend(m.files.into_iter().map(|f| format!("objects/{}", f.sha256)));
+    }
+    let mut freed = 0u64;
+    let mut n = 0;
+    for page in b.list("objects/".into(), None).await? {
+        for o in page.contents {
+            if !keep.contains(&o.key) {
+                b.delete_object(&o.key).await?;
+                freed += o.size;
+                n += 1;
+            }
+        }
+    }
+    println!("Удалено старых файлов: {n}, освобождено {:.2} ГБ.", freed as f64 / 1e9);
+    Ok(())
+}
