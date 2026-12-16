@@ -478,6 +478,11 @@ fn sign_launcher(args: &[String]) -> Result<()> {
         sig: fotw_core::sign(&key, &data)?,
         notes: arg(args, "--notes").unwrap_or_default(),
     };
+    if let Some(pf) = arg(args, "--pub") {
+        let pk = std::fs::read_to_string(pf)?;
+        fotw_core::verify(pk.trim(), &data, &rel.sig)
+            .map_err(|_| anyhow!("секрет LAUNCHER_SIGNING_KEY не подходит к launcher.pub"))?;
+    }
     let out = file.with_file_name("latest.json");
     std::fs::write(&out, serde_json::to_vec_pretty(&rel)?)?;
     println!("Записан {}", out.display());

@@ -61,7 +61,7 @@ jobs:
         run: |
           if [ -z "$LAUNCHER_SIGNING_KEY" ]; then echo "::warning::нет секрета LAUNCHER_SIGNING_KEY: latest.json не создан"; exit 0; fi
           V="${{ steps.ver.outputs.v }}"
-          target/release/fotw-publish.exe sign-launcher out/FOTW-Launcher-Setup.exe "$V" "https://github.com/${{ github.repository }}/releases/download/$V/FOTW-Launcher-Setup.exe"
+          target/release/fotw-publish.exe sign-launcher out/FOTW-Launcher-Setup.exe "$V" "https://github.com/${{ github.repository }}/releases/download/$V/FOTW-Launcher-Setup.exe" --pub launcher/src-tauri/launcher.pub
           cat out/latest.json
       - uses: actions/upload-artifact@v4
         with:
