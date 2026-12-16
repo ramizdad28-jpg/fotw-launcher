@@ -117,6 +117,10 @@ async fn run() -> Result<()> {
         Some("add-key") => add_key(args.get(1).ok_or(anyhow!("укажи имя игрока"))?).await,
         Some("revoke-key") => revoke_key(args.get(1).ok_or(anyhow!("укажи имя игрока"))?).await,
         Some("keys") => list_keys().await,
+        Some("version") | Some("--version") => {
+            println!("fotw-publish {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         Some("gc") => gc(arg(&args, "--channels").unwrap_or_else(|| "alpha".into())).await,
         _ => {
             println!("{}", include_str!("usage.txt"));
