@@ -74,7 +74,9 @@ fn load_config() -> Result<Config> {
 
 fn bucket(c: &Config) -> Result<Box<Bucket>> {
     let creds = Credentials::new(Some(&c.access_key_id), Some(&c.secret_access_key), None, None, None)?;
-    Ok(Bucket::new(&c.bucket, Region::R2 { account_id: c.account_id.clone() }, creds)?.with_path_style())
+    let mut b = Bucket::new(&c.bucket, Region::R2 { account_id: c.account_id.clone() }, creds)?.with_path_style();
+    b.set_request_timeout(Some(std::time::Duration::from_secs(600)));
+    Ok(b)
 }
 
 fn today() -> String {
@@ -192,11 +194,7 @@ async fn upload(args: &[String]) -> Result<()> {
             }
         }
         println!("Загружаю {} ({:.1} МБ)", f.path, f.size as f64 / 1e6);
-        let mut rd = tokio::fs::File::open(p).await?;
-        let r = b.put_object_stream(&mut rd, &key).await?;
-        if r.status_code() != 200 {
-            bail!("R2 ответил {} на {}", r.status_code(), f.path);
-        }
+        upload_object(&b, p, &key, f.size).await?;
         sent += f.size;
     }
 
@@ -329,4 +327,128 @@ async fn gc(channels: String) -> Result<()> {
     }
     println!("Удалено старых файлов: {n}, освобождено {:.2} ГБ.", freed as f64 / 1e9);
     Ok(())
+}
+
+const PART: u64 = 64 * 1024 * 1024;
+const TRIES: u32 = 12;
+
+/// Повторяет сетевую операцию с нарастающей паузой.
+async fn retry<T, F, Fut>(what: &str, mut f: F) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let mut wait = 2u64;
+    for i in 1..=TRIES {
+        match f().await {
+            Ok(v) => return Ok(v),
+            Err(e) if i < TRIES => {
+                println!("  {what}: {e:#}. Повтор {i}/{} через {wait} с…", TRIES - 1);
+                tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+                wait = (wait * 2).min(60);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct UploadState {
+    upload_id: String,
+    parts: BTreeMap<u32, String>,
+}
+
+async fn read_at(p: &Path, off: u64, len: u64) -> Result<Vec<u8>> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let mut f = tokio::fs::File::open(p).await?;
+    f.seek(std::io::SeekFrom::Start(off)).await?;
+    let mut buf = vec![0u8; len as usize];
+    f.read_exact(&mut buf).await?;
+    Ok(buf)
+}
+
+/// Загружает файл в R2: маленький одним запросом, большой частями по 64 МБ.
+/// Каждая часть повторяется при обрыве, а после перезапуска программы
+/// загрузка продолжается с последней готовой части.
+async fn upload_object(b: &Bucket, p: &Path, key: &str, size: u64) -> Result<()> {
+    if size <= PART {
+        let data = tokio::fs::read(p).await?;
+        return retry("загрузка", || async {
+            let r = b.put_object(key, &data).await?;
+            if r.status_code() != 200 {
+                bail!("R2 ответил {}", r.status_code());
+            }
+            Ok(())
+        })
+        .await;
+    }
+    let dir = here().join(".uploads");
+    std::fs::create_dir_all(&dir)?;
+    let state_path = dir.join(format!("{}.json", key.replace('/', "_")));
+    let mut st: UploadState = std::fs::read(&state_path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    if !st.upload_id.is_empty() {
+        println!("  Продолжаю прошлую загрузку: готово частей {}.", st.parts.len());
+    }
+    let n = size.div_ceil(PART) as u32;
+    for attempt in 0..2 {
+        if st.upload_id.is_empty() {
+            st = UploadState::default();
+            st.upload_id = retry("начало загрузки", || async {
+                Ok(b.initiate_multipart_upload(key, "application/octet-stream").await?.upload_id)
+            })
+            .await?;
+            std::fs::write(&state_path, serde_json::to_vec(&st)?)?;
+        }
+        let mut expired = false;
+        for num in 1..=n {
+            if st.parts.contains_key(&num) {
+                continue;
+            }
+            let off = (num as u64 - 1) * PART;
+            let data = read_at(p, off, PART.min(size - off)).await?;
+            let id = st.upload_id.clone();
+            let r = retry(&format!("часть {num}/{n}"), || async {
+                Ok(b.put_multipart_chunk(data.clone(), key, num, &id, "application/octet-stream").await?)
+            })
+            .await;
+            match r {
+                Ok(part) => {
+                    st.parts.insert(num, part.etag);
+                    std::fs::write(&state_path, serde_json::to_vec(&st)?)?;
+                    println!("  часть {num}/{n} готова");
+                }
+                Err(e) if attempt == 0 && format!("{e:#}").contains("NoSuchUpload") => {
+                    expired = true;
+                    break;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        if expired {
+            println!("  Прошлая загрузка устарела, начинаю этот файл заново.");
+            st.upload_id.clear();
+            continue;
+        }
+        let parts: Vec<s3::serde_types::Part> = st
+            .parts
+            .iter()
+            .map(|(k, v)| s3::serde_types::Part { part_number: *k, etag: v.clone() })
+            .collect();
+        let id = st.upload_id.clone();
+        retry("сборка файла", || async {
+            let r = b.complete_multipart_upload(key, &id, parts.clone()).await?;
+            if r.status_code() != 200 {
+                bail!("R2 ответил {}", r.status_code());
+            }
+            Ok(())
+        })
+        .await?;
+        let _ = std::fs::remove_file(&state_path);
+        return Ok(());
+    }
+    bail!("не удалось загрузить {key}")
 }
