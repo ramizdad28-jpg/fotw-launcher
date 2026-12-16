@@ -45,6 +45,7 @@ jobs:
           if [ "${{ steps.cfg.outputs.launcher }}" = "true" ]; then
             cp launcher/src-tauri/target/release/fotw-launcher.exe "out/Fallen of the Wild Launcher.exe"
             cp launcher/src-tauri/target/release/bundle/nsis/*.exe out/
+            cp launcher/src-tauri/target/release/bundle/nsis/*.exe out/FOTW-Launcher-Setup.exe
           fi
           cp target/release/fotw-publish.exe publish.example.toml out/
           cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
