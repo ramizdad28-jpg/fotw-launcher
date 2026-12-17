@@ -1,4 +1,5 @@
 fotw-publish — выкладка сборок Fallen of the Wild в Cloudflare R2
+Без аргументов (или двойным щелчком) открывается цветное меню.
 
   fotw-publish keygen
       Создать ключ подписи (один раз). Открытый ключ вставить в launcher/src-tauri/signing.pub.
@@ -16,3 +17,4 @@ fotw-publish — выкладка сборок Fallen of the Wild в Cloudflare 
   fotw-publish keygen-launcher    Ключ подписи обновлений лаунчера (один раз)
   fotw-publish version            Версия программы
   fotw-publish reports            Скачать отчёты F9 от игроков в папку BugReports (с сервера удаляются; --keep оставить)
+  fotw-publish news "текст"       Исправить новость текущей версии

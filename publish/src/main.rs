@@ -18,6 +18,8 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+mod menu;
+
 #[derive(Deserialize)]
 struct Config {
     account_id: String,
@@ -129,7 +131,13 @@ async fn run() -> Result<()> {
             println!("fotw-publish {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
+        Some("news") => set_news(args.get(1).ok_or(anyhow!("укажи текст"))?).await,
+        Some("help") | Some("--help") => {
+            println!("{}", include_str!("usage.txt"));
+            Ok(())
+        }
         Some("gc") => gc(arg(&args, "--channels").unwrap_or_else(|| "alpha".into())).await,
+        None => menu::run().await,
         _ => {
             println!("{}", include_str!("usage.txt"));
             Ok(())
@@ -531,5 +539,35 @@ async fn reports(args: &[String]) -> Result<()> {
             println!("  {}", r.display());
         }
     }
+    Ok(())
+}
+
+async fn current_manifest(b: &Bucket, channel: &str) -> Result<Option<Manifest>> {
+    let r = b.get_object(format!("channels/{channel}/manifest")).await?;
+    if r.status_code() != 200 {
+        return Ok(None);
+    }
+    let env: Envelope = serde_json::from_slice(r.bytes())?;
+    Ok(Some(serde_json::from_slice(&base64_decode(&env.m)?)?))
+}
+
+/// Меняет текст новости текущей версии и заново подписывает манифест.
+async fn set_news(text: &str) -> Result<()> {
+    let cfg = load_config()?;
+    let secret = std::fs::read_to_string(find(&cfg.signing_key_file)).context("нет signing.key")?;
+    let b = bucket(&cfg)?;
+    let mut m = current_manifest(&b, "alpha").await?.ok_or(anyhow!("на сервере нет версии"))?;
+    match m.news.first_mut() {
+        Some(n) if n.version == m.version => n.text = text.to_string(),
+        _ => m.news.insert(0, NewsItem { date: today(), version: m.version.clone(), text: text.to_string() }),
+    }
+    let env = seal(&secret, &m)?;
+    let r = b
+        .put_object_with_content_type("channels/alpha/manifest", &serde_json::to_vec(&env)?, "application/json")
+        .await?;
+    if r.status_code() != 200 {
+        bail!("не удалось записать манифест: {}", r.status_code());
+    }
+    println!("Новость версии {} обновлена.", m.version);
     Ok(())
 }
