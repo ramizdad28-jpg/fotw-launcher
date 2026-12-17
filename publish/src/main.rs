@@ -557,9 +557,20 @@ async fn set_news(text: &str) -> Result<()> {
     let secret = std::fs::read_to_string(find(&cfg.signing_key_file)).context("нет signing.key")?;
     let b = bucket(&cfg)?;
     let mut m = current_manifest(&b, "alpha").await?.ok_or(anyhow!("на сервере нет версии"))?;
-    match m.news.first_mut() {
-        Some(n) if n.version == m.version => n.text = text.to_string(),
-        _ => m.news.insert(0, NewsItem { date: today(), version: m.version.clone(), text: text.to_string() }),
+    let text = text.trim();
+    if text == "-" {
+        // Удалить новость текущей версии.
+        let before = m.news.len();
+        let v = m.version.clone();
+        m.news.retain(|n| n.version != v);
+        if m.news.len() == before {
+            bail!("у версии {v} нет новости");
+        }
+    } else {
+        match m.news.first_mut() {
+            Some(n) if n.version == m.version => n.text = text.to_string(),
+            _ => m.news.insert(0, NewsItem { date: today(), version: m.version.clone(), text: text.to_string() }),
+        }
     }
     let env = seal(&secret, &m)?;
     let r = b
@@ -568,6 +579,10 @@ async fn set_news(text: &str) -> Result<()> {
     if r.status_code() != 200 {
         bail!("не удалось записать манифест: {}", r.status_code());
     }
-    println!("Новость версии {} обновлена.", m.version);
+    if text == "-" {
+        println!("Новость версии {} удалена.", m.version);
+    } else {
+        println!("Новость версии {} обновлена.", m.version);
+    }
     Ok(())
 }
