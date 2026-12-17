@@ -117,6 +117,7 @@ async fn run() -> Result<()> {
         Some("add-key") => add_key(args.get(1).ok_or(anyhow!("укажи имя игрока"))?).await,
         Some("revoke-key") => revoke_key(args.get(1).ok_or(anyhow!("укажи имя игрока"))?).await,
         Some("keys") => list_keys().await,
+        Some("reports") => reports(&args).await,
         Some("keygen-launcher") => {
             let (sk, pk) = fotw_core::generate_key();
             println!("Секрет для GitHub (Settings → Secrets and variables → Actions → New secret, имя LAUNCHER_SIGNING_KEY):\n{sk}\n");
@@ -225,7 +226,7 @@ async fn upload(args: &[String]) -> Result<()> {
     if let Some(text) = arg(args, "--news") {
         news.insert(0, NewsItem { date: today(), version: version.clone(), text });
     }
-    news.truncate(10);
+    news.truncate(100);
     let m = Manifest {
         version: version.clone(),
         channel: channel.clone(),
@@ -486,5 +487,49 @@ fn sign_launcher(args: &[String]) -> Result<()> {
     let out = file.with_file_name("latest.json");
     std::fs::write(&out, serde_json::to_vec_pretty(&rel)?)?;
     println!("Записан {}", out.display());
+    Ok(())
+}
+
+/// Скачивает отчёты F9 в папку BugReports рядом с программой и удаляет их с сервера.
+async fn reports(args: &[String]) -> Result<()> {
+    let b = bucket(&load_config()?)?;
+    let keep = args.iter().any(|a| a == "--keep");
+    let out = here().join("BugReports");
+    let mut n = 0;
+    let mut reps = std::collections::BTreeSet::new();
+    for page in b.list("reports/".into(), None).await? {
+        for o in page.contents {
+            let rel = o.key.trim_start_matches("reports/");
+            if rel.split('/').any(|p| p.is_empty() || p == "..") {
+                continue;
+            }
+            let dest = out.join(rel);
+            std::fs::create_dir_all(dest.parent().unwrap())?;
+            let r = retry("скачивание", || async {
+                let r = b.get_object(&o.key).await?;
+                if r.status_code() != 200 {
+                    bail!("R2 ответил {}", r.status_code());
+                }
+                Ok(r.bytes().to_vec())
+            })
+            .await?;
+            std::fs::write(&dest, r)?;
+            if !keep {
+                b.delete_object(&o.key).await?;
+            }
+            if let Some(d) = Path::new(rel).parent() {
+                reps.insert(d.to_path_buf());
+            }
+            n += 1;
+        }
+    }
+    if n == 0 {
+        println!("Новых отчётов нет.");
+    } else {
+        println!("Скачано отчётов: {} ({} файлов) в {}", reps.len(), n, out.display());
+        for r in &reps {
+            println!("  {}", r.display());
+        }
+    }
     Ok(())
 }

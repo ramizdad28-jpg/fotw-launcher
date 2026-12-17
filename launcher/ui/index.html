@@ -95,6 +95,7 @@ input:focus,button:focus-visible,select:focus-visible{outline:2px solid #fff;out
 .menu button:hover{background:rgba(255,255,255,.06)}
 .menu .danger{color:#f3a593}
 .ok{color:var(--ok)}.bad{color:var(--bad)}
+.toast{position:fixed;z-index:10;right:20px;top:56px;background:#121921;border:1px solid var(--line);border-left:3px solid var(--ok);border-radius:10px;padding:10px 14px;font-size:14px;box-shadow:0 10px 30px rgba(0,0,0,.5)}
 </style>
 </head>
 <body data-page="home">
@@ -130,7 +131,7 @@ input:focus,button:focus-visible,select:focus-visible{outline:2px solid #fff;out
 </div>
 <div class="card" id="whatsnew" hidden></div>
 </div>
-<div class="page p-news"><div class="list" id="newslist"></div></div>
+<div class="page p-news"><h2 style="font-size:26px;margin:4px 0 12px">История обновлений</h2><div class="list" id="newslist"></div></div>
 <div class="page p-shots"><div class="shots" id="shotlist"></div><p class="mark" id="shotnote"></p></div>
 <div class="page p-set" id="settings"></div>
 
@@ -209,10 +210,11 @@ async function settings(msg) {
   <div class="card"><h3>Лаунчер</h3>
     <div class="opt"><span>Сворачивать при запуске игры</span>${sw('s-min', st.minimize_on_play)}</div>
     <div class="opt"><span>Снег на фоне</span>${sw('s-snow', st.snow)}</div>
+    <div class="opt"><span>Отправлять отчёты F9<small>Скриншот и описание ошибки уходят разработчику</small></span>${sw('s-rep', st.send_reports)}</div>
     <div class="opt"><span>Версия ${esc(st.launcher)}<small id="s-lv">Обновляется сам</small></span><button class="mini" id="s-lcheck">Проверить</button></div>
   </div></div>`;
   const toggle = (id, key) => on(id, async () => { const v = !$(id).classList.contains('on'); await call('save_settings', {change: {[key]: v}}); $(id).classList.toggle('on', v); if (key === 'snow') snow(v); });
-  toggle('s-auto', 'auto_update'); toggle('s-min', 'minimize_on_play'); toggle('s-snow', 'snow');
+  toggle('s-auto', 'auto_update'); toggle('s-min', 'minimize_on_play'); toggle('s-snow', 'snow'); toggle('s-rep', 'send_reports');
   $('s-lim').onchange = e => call('save_settings', {change: {limit_mbps: +e.target.value}});
   on('s-dir', async () => {
     const d = await T.dialog.open({directory: true, defaultPath: st.install_dir || st.default_dir});
@@ -338,6 +340,8 @@ T.event.listen('finished', ({payload: r}) => {
   if (m.startsWith('KEY:')) return setup(m.slice(4).trim());
   problem('Скачивание остановилось', m, false);
 });
+T.event.listen('reports_sent', ({payload: n}) => toast(n === 1 ? 'Отчёт об ошибке отправлен, спасибо!' : `Отправлено отчётов: ${n}, спасибо!`));
+function toast(t) { const d = document.createElement('div'); d.className = 'toast'; d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), 5000); }
 T.event.listen('game_exit', ({payload: code}) => problem('Игра сразу закрылась', `Код выхода ${code}. Попробуй «Проверить файлы» в меню у кнопки «Играть».`, true));
 
 // ---------- обновление лаунчера ----------

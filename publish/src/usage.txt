@@ -15,3 +15,4 @@ fotw-publish — выкладка сборок Fallen of the Wild в Cloudflare 
 
   fotw-publish keygen-launcher    Ключ подписи обновлений лаунчера (один раз)
   fotw-publish version            Версия программы
+  fotw-publish reports            Скачать отчёты F9 от игроков в папку BugReports (с сервера удаляются; --keep оставить)

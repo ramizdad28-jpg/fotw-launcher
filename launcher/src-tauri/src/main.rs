@@ -2,6 +2,8 @@
 // запуск игры и само-обновление лаунчера.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod reports;
+
 use fotw_core::{download, make_plan, newer, Client, Installed, LauncherRelease, Manifest, Plan};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -32,6 +34,8 @@ struct Settings {
     auto_update: bool,
     #[serde(default = "yes")]
     snow: bool,
+    #[serde(default = "yes")]
+    send_reports: bool,
     /// Лимит скорости в МБ/с, 0 — без лимита.
     #[serde(default)]
     limit_mbps: u32,
@@ -95,6 +99,7 @@ struct Status {
     minimize_on_play: bool,
     auto_update: bool,
     snow: bool,
+    send_reports: bool,
     limit_mbps: u32,
     launcher: &'static str,
     busy: bool,
@@ -120,6 +125,7 @@ fn status(app: AppHandle, st: State<'_, App>) -> Status {
         minimize_on_play: s.minimize_on_play,
         auto_update: s.auto_update,
         snow: s.snow,
+        send_reports: s.send_reports,
         limit_mbps: s.limit_mbps,
         launcher: VERSION,
         busy: st.busy.load(Ordering::SeqCst),
@@ -133,6 +139,7 @@ struct Change {
     minimize_on_play: Option<bool>,
     auto_update: Option<bool>,
     snow: Option<bool>,
+    send_reports: Option<bool>,
     limit_mbps: Option<u32>,
 }
 
@@ -158,6 +165,9 @@ fn save_settings(app: AppHandle, st: State<'_, App>, change: Change) -> Result<(
     }
     if let Some(v) = change.snow {
         s.snow = v;
+    }
+    if let Some(v) = change.send_reports {
+        s.send_reports = v;
     }
     if let Some(v) = change.limit_mbps {
         s.limit_mbps = v;
@@ -458,6 +468,26 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(App::default())
+        .setup(|app| {
+            // Раз в минуту ищем новые отчёты F9 и отправляем до 3 штук.
+            let h = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    let s = load(&h);
+                    if !s.send_reports {
+                        continue;
+                    }
+                    let (Ok(c), Ok(r)) = (client(&s, &Arc::new(AtomicU64::new(0))), root(&s)) else { continue };
+                    if let Ok(n) = reports::send_new(&c, &r, 3).await {
+                        if n > 0 {
+                            let _ = h.emit("reports_sent", n);
+                        }
+                    }
+                }
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             status, save_settings, free_space, check, start, pause, uninstall, play, open_dir, shots,
             open_url, launcher_check, launcher_update
