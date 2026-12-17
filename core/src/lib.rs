@@ -87,6 +87,12 @@ pub fn check_rel_path(p: &str) -> Result<()> {
     Ok(())
 }
 
+/// Личные данные игрока (сохранения, настройки, логи, отчёты): лаунчер их не качает,
+/// не перезаписывает и не удаляет, а fotw-publish не выкладывает.
+pub fn is_user_data(p: &str) -> bool {
+    p.split('/').any(|c| c.eq_ignore_ascii_case("Saved"))
+}
+
 // ---------- подпись ----------
 
 pub fn generate_key() -> (String, String) {
@@ -191,7 +197,7 @@ pub async fn make_plan(
 ) -> Result<Plan> {
     let inst = Installed::load(root);
     let mut plan = Plan::default();
-    for f in &m.files {
+    for f in m.files.iter().filter(|f| !is_user_data(&f.path)) {
         let p = root.join(&f.path);
         let meta = tokio::fs::metadata(&p).await.ok();
         let ok = match meta {
@@ -213,7 +219,7 @@ pub async fn make_plan(
     plan.remove = inst
         .files
         .keys()
-        .filter(|k| !new.contains(k.as_str()) && check_rel_path(k).is_ok())
+        .filter(|k| !new.contains(k.as_str()) && check_rel_path(k).is_ok() && !is_user_data(k))
         .cloned()
         .collect();
     Ok(plan)
@@ -370,8 +376,8 @@ pub async fn download(
         let _ = tokio::fs::remove_file(root.join(p)).await;
     }
     let mut inst = Installed::load(root);
-    inst.files.retain(|k, _| m.files.iter().any(|f| &f.path == k));
-    for f in &m.files {
+    inst.files.retain(|k, _| !is_user_data(k) && m.files.iter().any(|f| &f.path == k));
+    for f in m.files.iter().filter(|f| !is_user_data(&f.path)) {
         inst.files.insert(f.path.clone(), f.clone());
     }
     inst.version = Some(m.version.clone());
@@ -501,6 +507,13 @@ mod tests {
     }
 
     #[test]
+    fn user_data() {
+        assert!(is_user_data("FallenOfTheWild/Saved/SaveGames/a.sav"));
+        assert!(is_user_data("Engine/Saved/Config/x.ini"));
+        assert!(!is_user_data("FallenOfTheWild/Content/Paks/a.pak"));
+    }
+
+    #[test]
     fn versions() {
         assert!(newer("0.2.0", "0.1.9"));
         assert!(newer("0.10.0", "0.9.1"));
@@ -521,7 +534,7 @@ pub fn uninstall(root: &Path) -> Result<u64> {
     let inst = Installed::load(root);
     let mut freed = 0;
     for (p, e) in &inst.files {
-        if check_rel_path(p).is_ok() && std::fs::remove_file(root.join(p)).is_ok() {
+        if check_rel_path(p).is_ok() && !is_user_data(p) && std::fs::remove_file(root.join(p)).is_ok() {
             freed += e.size;
         }
     }
@@ -529,6 +542,7 @@ pub fn uninstall(root: &Path) -> Result<u64> {
     let mut dirs: Vec<PathBuf> = inst
         .files
         .keys()
+        .filter(|p| !is_user_data(p))
         .filter_map(|p| Path::new(p).parent().map(|d| root.join(d)))
         .collect();
     dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));

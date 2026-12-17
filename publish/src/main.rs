@@ -186,6 +186,15 @@ async fn upload(args: &[String]) -> Result<()> {
     let mut paths = vec![];
     walk(&dir, &dir, &mut paths)?;
     paths.sort();
+    // Сохранения, настройки и логи из папки сборки на сервер не попадают.
+    let skipped = paths
+        .iter()
+        .filter(|p| fotw_core::is_user_data(&p.strip_prefix(&dir).unwrap_or(p).to_string_lossy().replace('\\', "/")))
+        .count();
+    if skipped > 0 {
+        println!("Пропускаю {skipped} личных файлов из папок Saved (сохранения, настройки, логи): игрокам они не нужны.");
+    }
+    paths.retain(|p| !fotw_core::is_user_data(&p.strip_prefix(&dir).unwrap_or(p).to_string_lossy().replace('\\', "/")));
     let total: u64 = paths.iter().map(|p| p.metadata().map(|m| m.len()).unwrap_or(0)).sum();
     println!("Файлов: {}, всего {:.2} ГБ. Считаю хэши…", paths.len(), total as f64 / 1e9);
 
