@@ -18,3 +18,8 @@ fotw-publish — выкладка сборок Fallen of the Wild в Cloudflare 
   fotw-publish version            Версия программы
   fotw-publish reports            Скачать отчёты F9 от игроков в папку BugReports (с сервера удаляются; --keep оставить)
   fotw-publish news "текст"       Исправить новость текущей версии
+
+Голосовой чат Bonfire (ключи хранятся в том же бакете, в _admin/bonfire-keys.json):
+  fotw-publish bonfire-add <имя> [--admin]   Выдать ключ Bonfire (--admin: может управлять каналами)
+  fotw-publish bonfire-revoke <имя>          Отозвать ключ Bonfire
+  fotw-publish bonfire-keys                  Список ключей Bonfire

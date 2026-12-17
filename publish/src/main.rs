@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+mod bonfire;
 mod menu;
 
 #[derive(Deserialize)]
@@ -116,6 +117,9 @@ async fn run() -> Result<()> {
     match args.first().map(String::as_str) {
         Some("keygen") => keygen(),
         Some("upload") => upload(&args).await,
+        Some("bonfire-add") => bonfire::add(args.get(1).ok_or(anyhow!("укажи имя"))?, args.iter().any(|a| a == "--admin")).await,
+        Some("bonfire-revoke") => bonfire::revoke(args.get(1).ok_or(anyhow!("укажи имя"))?).await,
+        Some("bonfire-keys") => bonfire::list().await,
         Some("add-key") => add_key(args.get(1).ok_or(anyhow!("укажи имя игрока"))?).await,
         Some("revoke-key") => revoke_key(args.get(1).ok_or(anyhow!("укажи имя игрока"))?).await,
         Some("keys") => list_keys().await,
