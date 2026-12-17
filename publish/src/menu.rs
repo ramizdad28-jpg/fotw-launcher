@@ -116,6 +116,7 @@ pub async fn run() -> Result<()> {
         item("5", "Отозвать ключ", "перестанет работать через минуту");
         item("6", "Список ключей", "");
         item("7", "Очистить старые версии", "освободить место в R2");
+        item("8", "Ключи Bonfire", "голосовой чат: выдать, отозвать, список");
         item("0", "Выход", "");
         println!();
         let c = ask("Выбери пункт", None);
@@ -139,6 +140,7 @@ pub async fn run() -> Result<()> {
             }
             "6" => list_keys().await,
             "7" => gc("alpha".into()).await,
+            "8" => bonfire_menu().await,
             "0" | "q" | "й" => return Ok(()),
             _ => continue,
         };
@@ -180,4 +182,28 @@ async fn publish_flow(server: &Option<Manifest>) -> Result<()> {
         gc("alpha".into()).await?;
     }
     Ok(())
+}
+
+async fn bonfire_menu() -> Result<()> {
+    println!("   {ICE}{B}Bonfire{R} {DIM}· голосовой чат, ключи отдельные от игры{R}\n");
+    item("1", "Выдать ключ другу", "личный ключ для входа в чат");
+    item("2", "Отозвать ключ", "чат отключит его в течение минуты");
+    item("3", "Список ключей", "");
+    println!();
+    match ask("Выбери пункт", None).as_str() {
+        "1" => {
+            let n = ask("Имя в чате", None);
+            if n.is_empty() {
+                return Ok(());
+            }
+            let admin = yes("Сделать админом (каналы, удаление сообщений)?", false);
+            bonfire::add(&n, admin).await
+        }
+        "2" => {
+            let n = ask("Чей ключ отозвать", None);
+            if n.is_empty() { Ok(()) } else { bonfire::revoke(&n).await }
+        }
+        "3" => bonfire::list().await,
+        _ => Ok(()),
+    }
 }
