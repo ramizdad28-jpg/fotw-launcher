@@ -6,3 +6,8 @@ publish.toml
 *.key
 .env*
 *.pem
+
+*.dpapi
+*.pfx
+*.p12
+*.sig

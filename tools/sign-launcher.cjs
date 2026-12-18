@@ -1,0 +1,16 @@
+const fs = require("node:fs");
+const c = require("node:crypto");
+const {version} = JSON.parse(fs.readFileSync("launcher/src-tauri/tauri.conf.json","utf8"));
+if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error("Invalid release version");
+const keyBytes = Buffer.from((process.env.LAUNCHER_SIGNING_KEY || "").trim(),"base64");
+if(keyBytes.length !== 32) throw Error("Missing release signing key");
+const sk = c.createPrivateKey({key:Buffer.concat([Buffer.from("302e020100300506032b657004220420","hex"),keyBytes]),format:"der",type:"pkcs8"});
+const pk = c.createPublicKey({key:Buffer.concat([Buffer.from("302a300506032b6570032100","hex"),Buffer.from(fs.readFileSync("launcher/src-tauri/launcher.pub","utf8").trim(),"base64")]),format:"der",type:"spki"});
+const data = fs.readFileSync("client/FOTW-Launcher-Setup.exe");
+const sig = c.sign(null,data,sk);
+if (!c.verify(null,data,pk,sig)) throw Error("Mismatched public key");
+const sha256 = c.createHash("sha256").update(data).digest("hex");
+const url = "https://github.com/ramizdad28-jpg/fotw-launcher/releases/download/v"+version+"/FOTW-Launcher-Setup.exe";
+const metadata = Buffer.from([version,url,sha256].join("\n"));
+const release = {version,url,sha256,sig:sig.toString("base64"),metadata_sig:c.sign(null,metadata,sk).toString("base64")};
+fs.writeFileSync("client/latest.json",JSON.stringify(release,null,2),{flag:"wx"});

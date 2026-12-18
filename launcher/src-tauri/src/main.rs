@@ -5,6 +5,7 @@
 mod reports;
 
 use fotw_core::{download, make_plan, newer, Client, Installed, LauncherRelease, Manifest, Plan};
+mod vault;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -12,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 const SERVER: &str = include_str!("../server.txt");
-const SIGNING_PUB: &str = include_str!("../signing.pub");
+const SIGNING_PUB: &str = fotw_core::ALPHA_NEXT;
 const LAUNCHER_PUB: &str = include_str!("../launcher.pub");
 const LATEST_URL: &str = "https://github.com/ramizdad28-jpg/fotw-launcher/releases/latest/download/latest.json";
 const CHANNEL: &str = "alpha";
@@ -34,7 +35,7 @@ struct Settings {
     auto_update: bool,
     #[serde(default = "yes")]
     snow: bool,
-    #[serde(default = "yes")]
+    #[serde(default, rename = "reports_opt_in_v2")]
     send_reports: bool,
     /// Лимит скорости в МБ/с, 0 — без лимита.
     #[serde(default)]
@@ -69,15 +70,33 @@ fn load(app: &AppHandle) -> Settings {
         .unwrap_or_default()
 }
 
+fn read_key(s: &Settings) -> Result<String, String> {
+    match s.key.as_deref() {
+        None | Some("") => Ok(String::new()),
+        Some(k) if k.starts_with("dpapi:") => vault::open(k),
+        Some(k) => Ok(k.to_owned()),
+    }
+}
+
 fn store(app: &AppHandle, s: &Settings) -> Result<(), String> {
     let p = settings_path(app);
     std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
-    std::fs::write(p, serde_json::to_vec_pretty(s).unwrap()).map_err(|e| e.to_string())
+    use std::io::Write;
+    let mut encoded = serde_json::to_value(s).map_err(|e| e.to_string())?;
+    if let Some(k) = s.key.as_deref().filter(|v| !v.is_empty() && !v.starts_with("dpapi:")) {
+        encoded["key"] = vault::seal(k)?.into();
+    }
+    encoded["server"] = serde_json::Value::Null;
+    let mut tmp = tempfile::NamedTempFile::new_in(p.parent().unwrap()).map_err(|e| e.to_string())?;
+    tmp.write_all(&serde_json::to_vec_pretty(&encoded).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+    tmp.persist(&p).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 fn client(s: &Settings, limit: &Arc<AtomicU64>) -> Result<Client, String> {
-    let key = s.key.clone().filter(|k| !k.trim().is_empty()).ok_or("KEY: нужен ключ доступа")?;
-    let server = s.server.clone().unwrap_or_else(|| SERVER.trim().to_string());
+    let key = Some(read_key(s)?).filter(|k| !k.trim().is_empty()).ok_or("KEY: нужен ключ доступа")?;
+    let server = SERVER.trim().to_owned();
     let mut c = Client::new(&server, &key).map_err(|e| e.to_string())?;
     c.limit = limit.clone();
     Ok(c)
@@ -112,7 +131,7 @@ fn status(app: AppHandle, st: State<'_, App>) -> Status {
     let default_dir = std::env::var("LOCALAPPDATA")
         .map(|p| format!("{p}\\Ramveric\\Fallen of the Wild"))
         .unwrap_or_else(|_| "C:\\Games\\Fallen of the Wild".into());
-    let key = s.key.clone().unwrap_or_default();
+    let key = read_key(&s).unwrap_or_default();
     let tail: String = key.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
     Status {
         has_key: !key.is_empty(),
@@ -286,11 +305,18 @@ fn uninstall(app: AppHandle, st: State<'_, App>) -> Result<u64, String> {
 }
 
 #[tauri::command]
-fn play(app: AppHandle) -> Result<(), String> {
+async fn play(app: AppHandle) -> Result<(), String> {
     let mut s = load(&app);
     let root = root(&s)?;
     let inst = Installed::load(&root);
-    let exe = root.join(inst.exe.ok_or("игра ещё не установлена")?);
+    let relative = inst.exe.as_deref().ok_or("игра ещё не установлена")?;
+    fotw_core::check_rel_path(relative).map_err(|e| e.to_string())?;
+    if !relative.to_ascii_lowercase().ends_with(".exe") || fotw_core::is_user_data(relative) { return Err("Проверь файлы игры".into()); }
+    let entry = inst.files.get(relative).ok_or("Сначала выполни проверку игры")?;
+    let exe = root.join(relative);
+    if !exe.canonicalize().map_err(|e| e.to_string())?.starts_with(root.canonicalize().map_err(|e| e.to_string())?) { return Err("Файл вне папки игры".into()); }
+    let hash = fotw_core::hash_file(&exe, &mut |_| {}).await.map_err(|e| e.to_string())?;
+    if hash != entry.sha256 { return Err("Файл игры изменился. Выполни проверку файлов.".into()); }
     let mut child = std::process::Command::new(&exe)
         .args(&inst.args)
         .current_dir(exe.parent().unwrap_or(&root))
@@ -405,7 +431,7 @@ async fn launcher_check() -> Result<Option<LauncherRelease>, String> {
     Ok(newer(&rel.version, VERSION).then_some(rel))
 }
 
-/// Скачивает новый установщик, проверяет подпись, ставит его тихо и перезапускает лаунчер.
+/// Скачивает новый установщик, проверяет подпись, открывает установщик.
 #[tauri::command]
 async fn launcher_update(app: AppHandle, st: State<'_, App>) -> Result<(), String> {
     use sha2::{Digest, Sha256};
@@ -414,9 +440,11 @@ async fn launcher_update(app: AppHandle, st: State<'_, App>) -> Result<(), Strin
     }
     let key = launcher_key().ok_or("обновление лаунчера не настроено")?;
     let rel = latest().await?;
-    if !rel.url.starts_with("https://github.com/ramizdad28-jpg/fotw-launcher/releases/download/") {
+    if !newer(&rel.version, VERSION) || rel.version.split('.').count() != 3 || !rel.version.split('.').all(|p| p.parse::<u32>().is_ok_and(|n| n.to_string() == p)) || rel.url != format!("https://github.com/ramizdad28-jpg/fotw-launcher/releases/download/v{}/FOTW-Launcher-Setup.exe", rel.version) {
         return Err("подозрительный адрес обновления, отменяю".into());
     }
+    fotw_core::verify(key, format!("{}\n{}\n{}", rel.version, rel.url, rel.sha256).as_bytes(), &rel.metadata_sig)
+        .map_err(|_| "Подпись версии обновления не совпала".to_owned())?;
     let data = http()?
         .get(&rel.url)
         .send()
@@ -432,26 +460,25 @@ async fn launcher_update(app: AppHandle, st: State<'_, App>) -> Result<(), Strin
     }
     fotw_core::verify(key, &data, &rel.sig)
         .map_err(|_| "подпись обновления не сходится, ставить не буду".to_string())?;
-    let setup = std::env::temp_dir().join(format!("FOTW-Launcher-Setup-{}.exe", rel.version));
-    std::fs::write(&setup, &data).map_err(|e| e.to_string())?;
-    let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    // Тихая установка поверх после закрытия лаунчера, затем снова открываем его.
-    let script = format!(
-        "Start-Sleep -Seconds 2; Start-Process -Wait -FilePath '{}' -ArgumentList '/S'; Start-Process -FilePath '{}'",
-        setup.display().to_string().replace('\'', "''"),
-        me.display().to_string().replace('\'', "''")
-    );
+    use std::io::Write;
+    let mut tmp = tempfile::Builder::new().prefix("verified-").suffix(".exe").tempfile()
+        .map_err(|e| e.to_string())?;
+    tmp.write_all(&data).map_err(|e| e.to_string())?;
+    tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+    let (_, setup) = tmp.keep().map_err(|e| e.to_string())?;
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new("powershell")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
-            .creation_flags(0x08000000) // CREATE_NO_WINDOW
-            .spawn()
-            .map_err(|e| format!("не удалось запустить установщик: {e}"))?;
+        use std::os::windows::fs::OpenOptionsExt;
+        // Hold a read-only share until Windows has opened the verified executable.
+        let mut locked = std::fs::OpenOptions::new().read(true).share_mode(1).open(&setup)
+            .map_err(|e| e.to_string())?;
+        let mut saved = Vec::new();
+        std::io::Read::read_to_end(&mut locked, &mut saved).map_err(|e| e.to_string())?;
+        if saved.as_slice() != data.as_ref() { return Err("Установщик изменён".into()); }
+        std::process::Command::new(&setup).spawn().map_err(|e| e.to_string())?;
     }
     #[cfg(not(windows))]
-    let _ = script;
+    return Err("Требуется Windows".into());
     app.exit(0);
     Ok(())
 }
@@ -469,6 +496,11 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(App::default())
         .setup(|app| {
+            let previous = load(app.handle());
+            if previous.key.as_deref().is_some_and(|k| !k.is_empty() && !k.starts_with("dpapi:")) {
+                // Atomic migration. Failure leaves the existing login untouched.
+                if store(app.handle(), &previous).is_err() { eprintln!("Не удалось зашифровать старые настройки"); }
+            }
             // Раз в минуту ищем новые отчёты F9 и отправляем до 3 штук.
             let h = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -494,4 +526,13 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("не удалось запустить лаунчер");
+}
+
+#[cfg(test)]
+#[test]
+fn legacy_reports_need_explicit_opt_in() {
+    let s: Settings = serde_json::from_str(r#"{"send_reports":true,"key":"player","install_dir":"games"}"#).unwrap();
+    assert!(!s.send_reports);
+    assert_eq!(read_key(&s).unwrap(),"player");
+    assert_eq!(s.install_dir.as_deref(),Some("games"));
 }

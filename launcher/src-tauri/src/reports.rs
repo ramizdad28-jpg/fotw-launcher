@@ -46,14 +46,16 @@ fn to_jpg(p: &Path) -> Option<Vec<u8>> {
 
 /// Находит неотправленные отчёты и отправляет до `max` штук. Возвращает число отправленных.
 pub async fn send_new(c: &fotw_core::Client, root: &Path, max: usize) -> Result<usize, String> {
-    let Ok(rd) = std::fs::read_dir(dir(root)) else { return Ok(0) };
+    let (Ok(base), Ok(folder)) = (root.canonicalize(), dir(root).canonicalize()) else { return Ok(0) };
+    if !folder.starts_with(&base) { return Ok(0); }
+    let Ok(rd) = std::fs::read_dir(folder) else { return Ok(0) };
     // Группируем файлы по имени без расширения: один отчёт = скриншот + текст.
     let mut groups: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     for e in rd.flatten() {
         let p = e.path();
         let Some(stem) = p.file_stem().map(|s| s.to_string_lossy().to_string()) else { continue };
         let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        if ["png", "jpg", "jpeg", "txt", "log"].contains(&ext.as_str()) && p.is_file() {
+        if ["png", "jpg", "jpeg", "txt", "log"].contains(&ext.as_str()) && e.file_type().is_ok_and(|t| t.is_file()) {
             groups.entry(stem).or_default().push(p);
         }
     }

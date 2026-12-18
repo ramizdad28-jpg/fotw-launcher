@@ -1,13 +1,13 @@
 //! fotw-publish: выкладывает сборку игры в Cloudflare R2 и управляет ключами игроков.
 //!
-//!   fotw-publish keygen                       создать ключ подписи (один раз)
+//!   fotw-publish bonfire-rotate <имя>         перевыпустить ключ с сохранением профиля
 //!   fotw-publish upload <папка> --version 0.0.3 --exe FallenOfTheWild.exe [--news "текст"] [--channel alpha]
 //!   fotw-publish add-key <имя>                выдать игроку личный ключ доступа
 //!   fotw-publish revoke-key <имя>             отозвать ключ
 //!   fotw-publish keys                         список ключей
 //!   fotw-publish gc [--channels alpha]        удалить старые файлы, не нужные текущей версии
 //!
-//! Настройки берутся из publish.toml рядом с программой (см. README).
+//! Настройки R2 импортируются командой configure в Windows DPAPI.
 
 use anyhow::{anyhow, bail, Context, Result};
 use fotw_core::{hash_file, seal, Envelope, FileEntry, Manifest, NewsItem, STATE_DIR};
@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+mod signing;
 mod bonfire;
 mod menu;
 
@@ -28,15 +29,11 @@ struct Config {
     secret_access_key: String,
     #[serde(default = "default_bucket")]
     bucket: String,
-    #[serde(default = "default_key_file")]
-    signing_key_file: String,
 }
 fn default_bucket() -> String {
     "fotw-builds".into()
 }
-fn default_key_file() -> String {
-    "signing.key".into()
-}
+
 
 #[derive(Serialize, Deserialize, Default)]
 struct Keys {
@@ -59,21 +56,7 @@ fn here() -> PathBuf {
         .unwrap_or_else(|| ".".into())
 }
 
-fn find(name: &str) -> PathBuf {
-    let cwd = PathBuf::from(name);
-    if cwd.exists() {
-        cwd
-    } else {
-        here().join(name)
-    }
-}
-
-fn load_config() -> Result<Config> {
-    let p = find("publish.toml");
-    let s = std::fs::read_to_string(&p)
-        .with_context(|| format!("нет файла настроек {} (см. README)", p.display()))?;
-    Ok(toml::from_str(&s)?)
-}
+fn load_config() -> Result<Config> { signing::config() }
 
 fn bucket(c: &Config) -> Result<Box<Bucket>> {
     let creds = Credentials::new(Some(&c.access_key_id), Some(&c.secret_access_key), None, None, None)?;
@@ -115,9 +98,11 @@ async fn main() {
 async fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("keygen") => keygen(),
+        Some("configure") => signing::configure(args.get(1).ok_or(anyhow!("Укажи новый TOML"))?),
+        Some("keygen") => bail!("Используйте защищённую процедуру смены ключей"),
         Some("upload") => upload(&args).await,
         Some("bonfire-add") => bonfire::add(args.get(1).ok_or(anyhow!("укажи имя"))?, args.iter().any(|a| a == "--admin")).await,
+        Some("bonfire-rotate") => bonfire::rotate(args.get(1).ok_or(anyhow!("укажи имя"))?).await,
         Some("bonfire-revoke") => bonfire::revoke(args.get(1).ok_or(anyhow!("укажи имя"))?).await,
         Some("bonfire-keys") => bonfire::list().await,
         Some("add-key") => add_key(args.get(1).ok_or(anyhow!("укажи имя игрока"))?).await,
@@ -149,23 +134,16 @@ async fn run() -> Result<()> {
     }
 }
 
-fn keygen() -> Result<()> {
-    let p = find("signing.key");
-    if p.exists() {
-        bail!("{} уже есть. Не перезаписываю: старые лаунчеры перестанут принимать обновления.", p.display());
-    }
-    let (sk, pk) = fotw_core::generate_key();
-    std::fs::write(&p, &sk)?;
-    println!("Ключ подписи сохранён в {}. Храни его в секрете и сделай резервную копию.", p.display());
-    println!("Открытый ключ (вставь в launcher/src-tauri/signing.pub в репозитории):\n{pk}");
-    Ok(())
-}
+
 
 fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     for e in std::fs::read_dir(dir)? {
         let e = e?;
         let p = e.path();
         let name = e.file_name().to_string_lossy().to_string();
+        let lower = name.to_ascii_lowercase();
+        if lower == ".git" || lower.starts_with(".env") || [".pem",".pfx",".dpapi",".key"].iter().any(|ext| lower.ends_with(ext)) { bail!("Проверь приватный файл сборки: {name}"); }
+        if e.file_type()?.is_symlink() || name.eq_ignore_ascii_case("publish.toml") { bail!("Приватный файл или ссылка в сборке: {}", p.display()); }
         if e.file_type()?.is_dir() {
             if name != STATE_DIR {
                 walk(root, &p, out)?;
@@ -183,8 +161,7 @@ async fn upload(args: &[String]) -> Result<()> {
     let exe = arg(args, "--exe").ok_or(anyhow!("укажи --exe (путь к .exe игры внутри папки)"))?;
     let channel = arg(args, "--channel").unwrap_or_else(|| "alpha".into());
     let cfg = load_config()?;
-    let secret = std::fs::read_to_string(find(&cfg.signing_key_file))
-        .context("нет signing.key: сначала выполни `fotw-publish keygen`")?;
+    let secret = signing::key()?;
     let b = bucket(&cfg)?;
 
     let mut paths = vec![];
@@ -232,18 +209,7 @@ async fn upload(args: &[String]) -> Result<()> {
     }
 
     let mpath = format!("channels/{channel}/manifest");
-    let mut news: Vec<NewsItem> = vec![];
-    if let Ok(r) = b.get_object(&mpath).await {
-        if r.status_code() == 200 {
-            if let Ok(env) = serde_json::from_slice::<Envelope>(r.bytes()) {
-                if let Ok(bytes) = base64_decode(&env.m) {
-                    if let Ok(old) = serde_json::from_slice::<Manifest>(&bytes) {
-                        news = old.news;
-                    }
-                }
-            }
-        }
-    }
+    let mut news = current_manifest(&b, &channel).await?.map(|m| m.news).unwrap_or_default();
     if let Some(text) = arg(args, "--news") {
         news.insert(0, NewsItem { date: today(), version: version.clone(), text });
     }
@@ -271,15 +237,13 @@ async fn upload(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn base64_decode(s: &str) -> Result<Vec<u8>> {
-    use fotw_core::B64Engine;
-    Ok(fotw_core::B64.decode(s)?)
-}
+
 
 async fn load_keys(b: &Bucket) -> Result<Keys> {
     match b.get_object(KEYS_PATH).await {
         Ok(r) if r.status_code() == 200 => Ok(serde_json::from_slice(r.bytes())?),
-        _ => Ok(Keys::default()),
+        Ok(r) => bail!("R2: {}. Список ключей не изменён", r.status_code()),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -344,9 +308,11 @@ async fn gc(channels: String) -> Result<()> {
             bail!("нет манифеста канала {ch}: ничего не удаляю");
         }
         let env: Envelope = serde_json::from_slice(r.bytes())?;
-        let m: Manifest = serde_json::from_slice(&base64_decode(&env.m)?)?;
+        let m = fotw_core::open_envelope(fotw_core::ALPHA_NEXT, &env)?;
+        if m.channel != ch { bail!("Неверный канал"); }
         keep.extend(m.files.into_iter().map(|f| format!("objects/{}", f.sha256)));
     }
+    if keep.is_empty() { bail!("Нет проверенных объектов, очистка отменена"); }
     let mut freed = 0u64;
     let mut n = 0;
     for page in b.list("objects/".into(), None).await? {
@@ -493,7 +459,10 @@ fn sign_launcher(args: &[String]) -> Result<()> {
     let url = args.get(3).ok_or(anyhow!("укажи адрес установщика"))?.clone();
     let key = std::env::var("LAUNCHER_SIGNING_KEY").context("нет LAUNCHER_SIGNING_KEY")?;
     let data = std::fs::read(&file)?;
+    let digest = hex::encode(Sha256::digest(&data));
+    let metadata_sig = fotw_core::sign(&key, format!("{version}\n{url}\n{digest}").as_bytes())?;
     let rel = fotw_core::LauncherRelease {
+        metadata_sig,
         version,
         url,
         sha256: hex::encode(Sha256::digest(&data)),
@@ -561,13 +530,15 @@ async fn current_manifest(b: &Bucket, channel: &str) -> Result<Option<Manifest>>
         return Ok(None);
     }
     let env: Envelope = serde_json::from_slice(r.bytes())?;
-    Ok(Some(serde_json::from_slice(&base64_decode(&env.m)?)?))
+    let m = fotw_core::open_envelope(fotw_core::ALPHA_NEXT, &env)?;
+    if m.channel != channel { bail!("Неверный канал"); }
+    Ok(Some(m))
 }
 
 /// Меняет текст новости текущей версии и заново подписывает манифест.
 async fn set_news(text: &str) -> Result<()> {
     let cfg = load_config()?;
-    let secret = std::fs::read_to_string(find(&cfg.signing_key_file)).context("нет signing.key")?;
+    let secret = signing::key()?;
     let b = bucket(&cfg)?;
     let mut m = current_manifest(&b, "alpha").await?.ok_or(anyhow!("на сервере нет версии"))?;
     let text = text.trim();

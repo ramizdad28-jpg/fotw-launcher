@@ -1,8 +1,9 @@
 fotw-publish — выкладка сборок Fallen of the Wild в Cloudflare R2
 Без аргументов (или двойным щелчком) открывается цветное меню.
 
-  fotw-publish keygen
-      Создать ключ подписи (один раз). Открытый ключ вставить в launcher/src-tauri/signing.pub.
+  fotw-publish configure <файл>  Импорт новых настроек R2 в DPAPI. Исходный файл останется на диске.
+  fotw-publish bonfire-rotate <имя>
+      Сначала обновить Hub. Сохраняет профиль, отзывает прежний ключ. Подпись игры хранится в DPAPI.
 
   fotw-publish upload <папка сборки> --version 0.0.3 --exe FallenOfTheWild.exe [--news "текст"] [--channel alpha]
       Посчитать хэши, загрузить только новые файлы и выпустить подписанный манифест.

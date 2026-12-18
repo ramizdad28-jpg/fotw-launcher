@@ -210,7 +210,7 @@ async function settings(msg) {
   <div class="card"><h3>Лаунчер</h3>
     <div class="opt"><span>Сворачивать при запуске игры</span>${sw('s-min', st.minimize_on_play)}</div>
     <div class="opt"><span>Снег на фоне</span>${sw('s-snow', st.snow)}</div>
-    <div class="opt"><span>Отправлять отчёты F9<small>Скриншот и описание ошибки уходят разработчику</small></span>${sw('s-rep', st.send_reports)}</div>
+    <div class="opt"><span>Отправлять отчёты F9<small>Скриншоты, описания и журналы из Saved/BugReports будут автоматически отправляться разработчику</small></span>${sw('s-rep', st.send_reports)}</div>
     <div class="opt"><span>Версия ${esc(st.launcher)}<small id="s-lv">Обновляется сам</small></span><button class="mini" id="s-lcheck">Проверить</button></div>
   </div></div>`;
   const toggle = (id, key) => on(id, async () => { const v = !$(id).classList.contains('on'); await call('save_settings', {change: {[key]: v}}); $(id).classList.toggle('on', v); if (key === 'snow') snow(v); });

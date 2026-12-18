@@ -54,6 +54,7 @@ impl Manifest {
     /// Проверяет, что все пути безопасны (относительные, без `..`), а хэши корректны.
     pub fn validate(&self) -> Result<()> {
         check_rel_path(&self.exe)?;
+        if !self.exe.to_ascii_lowercase().ends_with(".exe") || is_user_data(&self.exe) || !self.files.iter().any(|f| f.path == self.exe) { bail!("Игра отсутствует в манифесте"); }
         let mut seen = std::collections::HashSet::new();
         for f in &self.files {
             check_rel_path(&f.path)?;
@@ -69,7 +70,7 @@ impl Manifest {
 }
 
 pub fn check_rel_path(p: &str) -> Result<()> {
-    if p.is_empty() || p.contains('\\') || p.contains(':') {
+    if p.split('/').any(|part| part.is_empty() || part.ends_with([' ', '.'])) || p.contains('\\') || p.contains(':') {
         bail!("недопустимый путь: {p}");
     }
     let path = Path::new(p);
@@ -202,7 +203,7 @@ pub async fn make_plan(
         let meta = tokio::fs::metadata(&p).await.ok();
         let ok = match meta {
             Some(md) if md.len() == f.size => {
-                if deep {
+                if deep || [".exe", ".dll"].iter().any(|ext| f.path.to_ascii_lowercase().ends_with(ext)) {
                     hash_file(&p, on_bytes).await.ok().as_deref() == Some(f.sha256.as_str())
                 } else {
                     inst.files.get(&f.path).map(|e| e.sha256 == f.sha256).unwrap_or(false)
@@ -253,6 +254,7 @@ impl Client {
             http: reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(15))
                 .read_timeout(Duration::from_secs(60))
+                .redirect(reqwest::redirect::Policy::none())
                 .user_agent(concat!("fotw-launcher/", env!("CARGO_PKG_VERSION")))
                 .build()?,
             base: base.trim_end_matches('/').to_string(),
@@ -275,7 +277,9 @@ impl Client {
     pub async fn manifest(&self, channel: &str, public_key: &str) -> Result<Manifest> {
         let url = format!("{}/v1/{}/manifest", self.base, channel);
         let env: Envelope = self.get(&url).await?.json().await.context("ответ сервера не читается")?;
-        open_envelope(public_key, &env)
+        let m = open_envelope(public_key, &env)?;
+        if m.channel != channel { bail!("Не совпадает канал игры"); }
+        Ok(m)
     }
 }
 
@@ -292,8 +296,18 @@ pub fn seal(secret_b64: &str, m: &Manifest) -> Result<Envelope> {
     Ok(Envelope { sig: sign(secret_b64, &bytes)?, m: B64.encode(bytes) })
 }
 
+pub const ALPHA_NEXT: &str = include_str!("../../launcher/src-tauri/signing-next.pub");
+const ALPHA_RETIRED: &str = include_str!("../../launcher/src-tauri/signing.pub");
+const LEGACY_ALPHA_SHA256: &str = "aeebc8418a90146abc16d6f725cdee2dc56110b7f47180d623de5e36c11d9bb6";
+
 pub fn open_envelope(public_b64: &str, e: &Envelope) -> Result<Manifest> {
-    parse_signed(public_b64, &B64.decode(&e.m)?, &e.sig)
+    let bytes = B64.decode(&e.m)?;
+    // Only the pre-rotation manifest remains valid under the retired alpha key.
+    if public_b64.trim() == ALPHA_NEXT.trim() &&
+        hex::encode(Sha256::digest(&bytes)) == LEGACY_ALPHA_SHA256 {
+        return parse_signed(ALPHA_RETIRED, &bytes, &e.sig);
+    }
+    parse_signed(public_b64, &bytes, &e.sig)
 }
 
 /// Скачивает файлы по плану в папку `root` с докачкой и проверкой хэша.
@@ -360,8 +374,7 @@ pub async fn download(
                 }
             }
         }
-        // На Windows rename не заменяет файл, занятый игрой: сначала удаляем старый.
-        let _ = tokio::fs::remove_file(&dest).await;
+        // Preserve the installed file if Windows refuses replacement.
         tokio::fs::rename(&part, &dest).await.with_context(|| {
             format!("не удалось заменить {} (игра запущена?)", f.path)
         })?;
@@ -521,6 +534,17 @@ mod tests {
     }
 
     #[test]
+    fn legacy_manifest_when_provided() {
+        let Ok(file) = std::env::var("FOTW_MANIFEST_FIXTURE") else { return };
+        let mut env: Envelope = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        let m = open_envelope(ALPHA_NEXT, &env).unwrap();
+        assert_eq!(m.version, "0.0.6");
+        assert_eq!(m.files.len(), 61);
+        env.m.push_str("AAAA");
+        assert!(open_envelope(ALPHA_NEXT, &env).is_err());
+    }
+
+    #[test]
     fn sign_roundtrip() {
         let (sk, pk) = generate_key();
         let s = sign(&sk, b"hello").unwrap();
@@ -570,6 +594,8 @@ pub struct LauncherRelease {
     pub sha256: String,
     /// Подпись Ed25519 байтов установщика, base64.
     pub sig: String,
+    #[serde(default)]
+    pub metadata_sig: String,
     #[serde(default)]
     pub notes: String,
 }

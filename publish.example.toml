@@ -1,7 +1,6 @@
-# Скопируй в publish.toml рядом с fotw-publish.exe и заполни. publish.toml не попадает в git.
+# Новый конфиг вне репозитория импортируй через fotw-publish configure <путь>. Защити исходный TOML отдельно.
 # Ключи R2: Cloudflare → R2 → Manage API tokens → Create API token (Object Read & Write, только бакет fotw-builds).
 account_id = ""
 access_key_id = ""
 secret_access_key = ""
 bucket = "fotw-builds"
-signing_key_file = "signing.key"
