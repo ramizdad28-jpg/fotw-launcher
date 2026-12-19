@@ -40,6 +40,8 @@ struct Settings {
     /// Лимит скорости в МБ/с, 0 — без лимита.
     #[serde(default)]
     limit_mbps: u32,
+    #[serde(default)]
+    direct: bool,
     /// Время последнего запуска игры, мс от 1970 года.
     #[serde(default)]
     last_played: Option<u64>,
@@ -98,6 +100,7 @@ fn client(s: &Settings, limit: &Arc<AtomicU64>) -> Result<Client, String> {
     let key = Some(read_key(s)?).filter(|k| !k.trim().is_empty()).ok_or("KEY: нужен ключ доступа")?;
     let server = SERVER.trim().to_owned();
     let mut c = Client::new(&server, &key).map_err(|e| e.to_string())?;
+    c.direct = s.direct;
     c.limit = limit.clone();
     Ok(c)
 }
@@ -120,6 +123,7 @@ struct Status {
     snow: bool,
     send_reports: bool,
     limit_mbps: u32,
+    direct: bool,
     launcher: &'static str,
     busy: bool,
 }
@@ -146,6 +150,7 @@ fn status(app: AppHandle, st: State<'_, App>) -> Status {
         snow: s.snow,
         send_reports: s.send_reports,
         limit_mbps: s.limit_mbps,
+        direct: s.direct,
         launcher: VERSION,
         busy: st.busy.load(Ordering::SeqCst),
     }
@@ -160,6 +165,7 @@ struct Change {
     snow: Option<bool>,
     send_reports: Option<bool>,
     limit_mbps: Option<u32>,
+    direct: Option<bool>,
 }
 
 #[tauri::command]
@@ -188,6 +194,7 @@ fn save_settings(app: AppHandle, st: State<'_, App>, change: Change) -> Result<(
     if let Some(v) = change.send_reports {
         s.send_reports = v;
     }
+    if let Some(v) = change.direct { s.direct = v; }
     if let Some(v) = change.limit_mbps {
         s.limit_mbps = v;
         st.limit.store(v as u64 * 1_000_000, Ordering::Relaxed);

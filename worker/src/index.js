@@ -57,6 +57,34 @@ async function putReport(req, env, who, stem, file) {
 const text = (body, status) =>
   new Response(body, { status, headers: { "content-type": "text/plain; charset=utf-8" } });
 
+// S3 SigV4. Only the host is signed so each retry can request its own byte range.
+async function direct(env, hash) {
+  const obj = await env.BUCKET.get("channels/alpha/manifest");
+  if (!obj || !JSON.parse(atob((await obj.json()).m)).files.some(f => f.sha256 === hash))
+    return text("Not found", 404);
+
+  const {accountId, id, key} = JSON.parse(env.R2_DOWNLOAD);
+  const host = accountId + ".r2.cloudflarestorage.com";
+  const path = "/fotw-builds/objects/" + hash;
+  const stamp = new Date().toISOString().replace(/[-:]|\.\d{3}/g, "");
+  const date = stamp.slice(0, 8);
+  const scope = date + "/auto/s3/aws4_request";
+  const query = "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=" +
+    encodeURIComponent(id + "/" + scope) + "&X-Amz-Date=" + stamp +
+    "&X-Amz-Expires=3600&X-Amz-SignedHeaders=host";
+  const canonical = ["GET", path, query, "host:" + host + "\n", "host", "UNSIGNED-PAYLOAD"].join("\n");
+  const input = ["AWS4-HMAC-SHA256", stamp, scope, await sha256hex(canonical)].join("\n");
+  const enc = new TextEncoder();
+  let bytes = enc.encode("AWS4" + key);
+  for (const part of [date, "auto", "s3", "aws4_request", input]) {
+    const k = await crypto.subtle.importKey("raw", bytes, {name:"HMAC", hash:"SHA-256"}, false, ["sign"]);
+    bytes = new Uint8Array(await crypto.subtle.sign("HMAC", k, enc.encode(part)));
+  }
+  const sig = Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+  return Response.json({url:"https://" + host + path + "?" + query + "&X-Amz-Signature=" + sig},
+    {headers:{"cache-control":"private, no-store"}});
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
@@ -68,6 +96,11 @@ export default {
       return putReport(req, env, who, r[1], r[2]);
     }
     if (req.method !== "GET" && req.method !== "HEAD") return text("Method not allowed", 405);
+    const link = req.method === "GET" && url.pathname.match(/^\/v1\/direct\/([0-9a-f]{64})$/);
+    if (link) {
+      if (!(await player(req, env))) return text("Unauthorized", 401);
+      return direct(env, link[1]);
+    }
     const m = url.pathname.match(/^\/v1\/(?:([a-z0-9-]{1,32})\/manifest|objects\/([0-9a-f]{64}))$/);
     if (!m) return text("Not found", 404);
     if (!(await player(req, env))) return text("Unauthorized", 401);

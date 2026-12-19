@@ -241,6 +241,8 @@ pub struct Progress {
 }
 
 pub struct Client {
+    pub direct: bool,
+    small: AtomicBool,
     pub http: reqwest::Client,
     pub base: String,
     pub key: String,
@@ -251,6 +253,8 @@ pub struct Client {
 impl Client {
     pub fn new(base: &str, key: &str) -> Result<Client> {
         Ok(Client {
+            direct: false,
+            small: AtomicBool::new(false),
             http: reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(15))
                 .read_timeout(Duration::from_secs(60))
@@ -403,6 +407,80 @@ pub async fn download(
     Ok(true)
 }
 
+const SMALL: u64 = 12 * 1024;
+
+async fn block(http: &reqwest::Client, url: &str, start: u64, step: u64, size: u64) -> Result<Vec<u8>> {
+    let end = (start + step).min(size) - 1;
+    let req = http.get(url).timeout(Duration::from_secs(12))
+        .header("Range", format!("bytes={start}-{end}"));
+    let mut r = req.send().await.map_err(|e| e.without_url())?;
+    if r.status().as_u16() != 206 {
+        bail!("R2 HTTP {}", r.status());
+    }
+    let expected = format!("bytes {start}-{end}/{size}");
+    if r.headers().get("content-range").and_then(|v| v.to_str().ok()) != Some(expected.as_str()) {
+        bail!("R2 вернул другой диапазон");
+    }
+    let len = (end - start + 1) as usize;
+    let mut data = Vec::with_capacity(len);
+    if r.content_length() != Some(len as u64) { bail!("R2: неверная длина ответа"); }
+    while let Some(bytes) = r.chunk().await.map_err(|e| e.without_url())? {
+        if data.len() + bytes.len() > len {
+            bail!("R2 превысил размер блока");
+        }
+        data.extend_from_slice(&bytes);
+        if data.len() == len { break; }
+    }
+    if data.len() != len {
+        bail!("Связь с R2 прервалась");
+    }
+    Ok(data)
+}
+
+async fn ranges(c: &Client, url: &str, size: u64, part: &Path, mut have: u64,
+    stop: &AtomicBool, on: &mut (dyn FnMut(u64) + Send)) -> Result<bool> {
+    let mut out = tokio::fs::OpenOptions::new().create(true).append(true).open(part).await?;
+    let initial = have;
+    let began = Instant::now();
+    on(have);
+    let isolated = reqwest::Client::builder().pool_max_idle_per_host(0)
+        .redirect(reqwest::redirect::Policy::none()).http1_only().build()?;
+    while have < size {
+        let step = if c.small.load(Ordering::Relaxed) { SMALL } else { 512 * 1024 };
+        let mut blocks = futures_util::stream::iter((have..size).step_by(step as usize))
+            .map(|pos| block(if step == SMALL { &isolated } else { &c.http }, url, pos, step, size))
+            .buffered(if step == SMALL { 6 } else { 2 });
+        while let Some(result) = blocks.next().await {
+            if stop.load(Ordering::Relaxed) {
+                out.flush().await?;
+                return Ok(false);
+            }
+            #[cfg(test)] if result.is_err() { eprintln!("failed at {have} step {step}"); }
+            let bytes = match result {
+                Ok(data) => data,
+                Err(err) => {
+                    out.flush().await?;
+                    if step == SMALL || size - have <= SMALL || err.to_string().starts_with("R2 HTTP") {
+                        return Err(err);
+                    }
+                    c.small.store(true, Ordering::Relaxed);
+                    break;
+                }
+            };
+            out.write_all(&bytes).await?;
+            have += bytes.len() as u64;
+            on(have);
+            let lim = c.limit.load(Ordering::Relaxed);
+            if lim > 0 {
+                let target = Duration::from_secs_f64((have - initial) as f64 / lim as f64);
+                tokio::time::sleep(target.saturating_sub(began.elapsed())).await;
+            }
+        }
+    }
+    out.flush().await?;
+    Ok(true)
+}
+
 /// Качает один файл в `.fotwpart`, продолжая с места обрыва. Ok(false) — пауза.
 async fn fetch_one(
     c: &Client,
@@ -416,7 +494,21 @@ async fn fetch_one(
         tokio::fs::remove_file(part).await?;
         have = 0;
     }
-    if have < f.size {
+    if have < f.size && c.direct {
+        #[derive(Deserialize)]
+        struct Link { url: String }
+        let link: Link = c.get(&format!("{}/v1/direct/{}", c.base, f.sha256)).await?
+            .json().await.map_err(|_| anyhow!("Не удалось получить ссылку R2"))?;
+        let url = reqwest::Url::parse(&link.url)?;
+        if url.scheme() != "https" || url.host_str() != Some("e43feaa6a01a7ede4525ed246c108e91.r2.cloudflarestorage.com")
+            || url.port().is_some() || !url.username().is_empty() || url.password().is_some()
+            || url.path() != format!("/fotw-builds/objects/{}", f.sha256) {
+            bail!("Неверная ссылка на файл игры");
+        }
+        if !ranges(c, &link.url, f.size, part, have, stop, on).await? {
+            return Ok(false);
+        }
+    } else if have < f.size {
         let url = format!("{}/v1/objects/{}", c.base, f.sha256);
         let mut req = c.http.get(&url).bearer_auth(&c.key);
         if have > 0 {
@@ -510,6 +602,67 @@ impl Speed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn resume_after_truncated_response() {
+        use std::io::{BufRead, BufReader, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/object", server.local_addr().unwrap());
+        let bytes: Vec<u8> = (0..40001).map(|i| (i % 251) as u8).collect();
+        let expected = bytes.clone();
+        let task = std::thread::spawn(move || {
+            for _ in 0..5 {
+                let (mut socket, _) = server.accept().unwrap();
+                let mut start = 0;
+                let mut end = 0;
+                for line in BufReader::new(&socket).lines() {
+                    let line = line.unwrap().to_lowercase();
+                    if line.is_empty() { break; }
+                    if let Some(range) = line.strip_prefix("range: bytes=") {
+                        let (a,b) = range.split_once('-').unwrap();
+                        start = a.parse::<usize>().unwrap();
+                        end = b.parse::<usize>().unwrap();
+                    }
+                }
+                assert!(start >= 123);
+                let len = end + 1 - start;
+                write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/40001\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n").unwrap();
+                socket.write_all(&bytes[start..start+len.min(16384)]).unwrap();
+            }
+        });
+        let path = std::env::temp_dir().join(format!("fotw-resume-{}.tmp",std::process::id()));
+        std::fs::write(&path, &expected[..123]).unwrap();
+        let c = Client::new("", "").unwrap();
+        let stop = AtomicBool::new(false);
+        assert!(ranges(&c,&url,40001,&path,123,&stop,&mut |_|{}).await.unwrap());
+        task.join().unwrap();
+        assert!(c.small.load(Ordering::Relaxed));
+        assert!(std::fs::read(&path).unwrap() == expected);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "manual live check with a player key on stdin"]
+    async fn live_direct() -> Result<()> {
+        let mut token = String::new();
+        std::io::stdin().read_line(&mut token)?;
+        let mut c = Client::new("https://fotw-files.fotw-5845a5.workers.dev", &token)?;
+        c.direct = true;
+        let m = c.manifest("alpha", ALPHA_NEXT).await?;
+        let f = &m.files[0];
+        let path = std::env::temp_dir().join(format!("fotw-live-{}.tmp",std::process::id()));
+        std::fs::File::create_new(&path)?;
+        let stop = AtomicBool::new(false);
+        let first = fetch_one(&c, f, &path, &stop, &mut |_| {}).await;
+        std::fs::remove_file(&path)?;
+        assert!(first.context("large")?);
+        c.small.store(true, Ordering::Relaxed);
+        std::fs::File::create_new(&path)?;
+        let second = fetch_one(&c, f, &path, &stop, &mut |_| {}).await;
+        std::fs::remove_file(&path)?;
+        assert!(second.context("small")?);
+        Ok(())
+    }
 
     #[test]
     fn paths() {

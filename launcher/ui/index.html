@@ -203,6 +203,7 @@ async function settings(msg) {
     <div class="opt"><span>Удалить игру<small>${st.installed ? 'Версия ' + esc(st.installed) + ', ' + gb(st.size) + '. Сохранения останутся' : 'Игра не установлена'}</small></span><button class="mini danger" id="s-del" ${st.installed ? '' : 'disabled'}>Удалить</button></div>
   </div>
   <div class="card"><h3>Загрузка</h3>
+    <div class="opt"><span>Прямая загрузка R2<small>Если стоит на 0%, включи и возобнови загрузку после паузы</small></span>${sw('s-direct', st.direct)}</div>
     <div class="opt"><span>Ограничить скорость<small>Чтобы не мешать игре друга</small></span><select id="s-lim">${lim.map(v => `<option value="${v}" ${v === st.limit_mbps ? 'selected' : ''}>${v ? v + ' МБ/с' : 'Без лимита'}</option>`).join('')}</select></div>
     <div class="opt"><span>Обновлять игру сама<small>Сразу при запуске лаунчера</small></span>${sw('s-auto', st.auto_update)}</div>
     <div class="opt"><span>Ключ доступа<small>${st.has_key ? 'fotw-••••••••' + esc(st.key_tail) : 'не указан'}</small></span><button class="mini" id="s-key">Сменить</button></div>
@@ -214,7 +215,7 @@ async function settings(msg) {
     <div class="opt"><span>Версия ${esc(st.launcher)}<small id="s-lv">Обновляется сам</small></span><button class="mini" id="s-lcheck">Проверить</button></div>
   </div></div>`;
   const toggle = (id, key) => on(id, async () => { const v = !$(id).classList.contains('on'); await call('save_settings', {change: {[key]: v}}); $(id).classList.toggle('on', v); if (key === 'snow') snow(v); });
-  toggle('s-auto', 'auto_update'); toggle('s-min', 'minimize_on_play'); toggle('s-snow', 'snow'); toggle('s-rep', 'send_reports');
+  toggle('s-direct', 'direct'); toggle('s-auto', 'auto_update'); toggle('s-min', 'minimize_on_play'); toggle('s-snow', 'snow'); toggle('s-rep', 'send_reports');
   $('s-lim').onchange = e => call('save_settings', {change: {limit_mbps: +e.target.value}});
   on('s-dir', async () => {
     const d = await T.dialog.open({directory: true, defaultPath: st.install_dir || st.default_dir});
@@ -320,10 +321,10 @@ T.event.listen('progress', ({payload: p}) => {
   const pct = p.total ? p.done / p.total * 100 : 100;
   $('bar').style.width = pct.toFixed(1) + '%';
   $('pc').textContent = Math.floor(pct) + '%';
-  $('sz').textContent = `${gb(p.done)} / ${gb(p.total)}`;
+  $('sz').textContent = `${p.done < 10485760 ? Math.floor(p.done / 1024) + " КБ" : gb(p.done)} / ${gb(p.total)}`;
   $('sp').textContent = p.speed ? mbs(p.speed) : '—';
   $('eta').textContent = p.speed ? left((p.total - p.done) / p.speed) : '—';
-  $('fl').innerHTML = p.retry ? `<span class="bad">Связь потеряна, повторяю… Ничего не пропало, продолжим с того же места.</span>` : `Файл ${p.index} из ${p.count} · ${esc(p.file)}`;
+  $('fl').innerHTML = p.retry ? `<span class="bad">${esc(p.retry)} · повторяю…</span>` : `Файл ${p.index} из ${p.count} · ${esc(p.file)}`;
 });
 T.event.listen('verify', ({payload: [d, t]}) => {
   if (!$('vbar')) return;
