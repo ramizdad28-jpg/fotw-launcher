@@ -26,6 +26,10 @@ jobs:
           rustup override set 1.100.1
           rustc --version
           Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application" -Directory | Select-Object Name
+          Get-ChildItem 'preview/src-tauri/src' -File -Filter '*.rs' | ForEach-Object {
+            rustfmt --edition 2021 --config skip_children=true --check $_.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Please run rustfmt on $($_.Name)" }
+          }
           Get-ChildItem 'preview/qa','preview/ui' -File | Where-Object Extension -In '.cjs','.js' | ForEach-Object {
             node --check $_.FullName
             if ($LASTEXITCODE -ne 0) { throw "Invalid JavaScript in $($_.Name)" }
@@ -118,6 +122,15 @@ jobs:
             if ((Get-FileHash "evidence/$id.png").Hash -ne $s.sha256) { throw 'Unexpected screenshot bytes' }
           }
           Write-Host "Portable Preview verified. SHA-256 $sha"
+      - name: Save reproducible source snapshot from the same commit
+        shell: pwsh
+        run: |
+          git archive --format=zip --prefix=RAMVERIC-Launcher-Preview/ --output="evidence/source.zip" "$env:GITHUB_SHA"
+          if ($LASTEXITCODE -ne 0) { throw 'Source export failed' }
+          $sourceSha = (Get-FileHash 'evidence/source.zip' -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath 'evidence/source.sha256' -Value "$sourceSha  source.zip" -Encoding ascii
+          Set-Content -LiteralPath 'evidence/commit.txt' -Value "$env:GITHUB_SHA" -Encoding ascii
+          Write-Host "Source archive SHA-256 $sourceSha"
       - name: Windows QA evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -133,16 +146,3 @@ jobs:
           path: dist/
           retention-days: 7
           if-no-files-found: error
-      - name: Review native source formatting
-        if: always()
-        working-directory: preview/src-tauri/src
-        run: |
-          Get-ChildItem -Filter '*.rs' -File | ForEach-Object {
-            rustfmt --edition 2021 --config skip_children=true $_.FullName
-            if ($LASTEXITCODE -ne 0) { throw "rustfmt failed" }
-            $data = [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName))
-            for ($n = 0; $n -lt $data.Length; $n += 4000) {
-              Write-Host ("formatted " + $_.Name + " " + $data.Substring($n,[Math]::Min(4000,$data.Length-$n)))
-            }
-          }
-

@@ -280,12 +280,12 @@ impl Studio {
                 verify_binding(game, active()?, false, &mut progress).await?;
             }
             Action::Deep => {
-                self.cancellable(verify_binding(game, active()?, true, &mut progress)).await?;
+                self.cancellable(verify_binding(game, active()?, true, &mut progress))
+                    .await?;
             }
             Action::Play => {
                 let current = active()?;
                 let trusted = current.trusted(p)?;
-                current.check_anchor(id).await?;
                 // Cancelling after CreateProcess must never lose the owned child handle.
                 self.stop.store(false, Ordering::Release);
                 let mut child = tokio::select! {
@@ -296,6 +296,7 @@ impl Studio {
                         }
                     } => bail!("Проверка отменена."),
                     launched = async {
+                        current.check_anchor(id).await?;
                         if let Some(index) = &current.recovered {
                             install::launch_recovered_progress(&current.root, id, index, &mut progress).await
                         } else {
@@ -326,7 +327,8 @@ impl Studio {
                 let prior = slot
                     .previous
                     .ok_or_else(|| anyhow!("Нет предыдущей установки."))?;
-                self.cancellable(verify_binding(game, &prior, true, &mut progress)).await?;
+                self.cancellable(verify_binding(game, &prior, true, &mut progress))
+                    .await?;
                 self.store.change(|s| s.edit(id).activate(prior))?;
             }
             Action::Check { key } => {
@@ -383,16 +385,38 @@ impl Studio {
                     Some(old) => old.check_anchor(id).await?,
                     None => None,
                 };
-                let planned = resume::destination(slot.prepared.as_deref(), id, &digest, &settings.library, existing);
+                let planned = resume::destination(
+                    slot.prepared.as_deref(),
+                    id,
+                    &digest,
+                    &settings.library,
+                    existing,
+                );
                 let prepared = match planned {
-                    Some(path) if path.try_exists().map_err(|_| anyhow!("Подключите диск с загруженной версией и повторите попытку."))? => Some(path),
+                    Some(path)
+                        if path.try_exists().map_err(|_| {
+                            anyhow!("Подключите диск с загруженной версией и повторите попытку.")
+                        })? =>
+                    {
+                        Some(path)
+                    }
                     _ => None,
                 };
                 let root = if let Some(path) = prepared {
                     // A final settings write may have failed, or Windows closed
                     // after the rename. Never trust a prepared tree by name.
-                    self.stop.store(false, Ordering::Release);
-                    let verified = self.cancellable(install::verify_progress(&path, id, Some(&m), true, &mut progress)).await;
+                    if self.stop.load(Ordering::Acquire) {
+                        return Ok(json!({"paused":true,"view":self.view()}));
+                    }
+                    let verified = self
+                        .cancellable(install::verify_progress(
+                            &path,
+                            id,
+                            Some(&m),
+                            true,
+                            &mut progress,
+                        ))
+                        .await;
                     if let Err(e) = verified {
                         if self.stop.load(Ordering::Acquire) {
                             return Ok(json!({"paused":true,"view":self.view()}));
@@ -417,7 +441,8 @@ impl Studio {
                         self.stop.clone(),
                         &mut progress,
                         |target| {
-                            let sealed = resume::seal(id, &digest, &settings.library, existing, target)?;
+                            let sealed =
+                                resume::seal(id, &digest, &settings.library, existing, target)?;
                             self.store.change(|s| s.edit(id).prepared = Some(sealed))
                         },
                     )
@@ -470,7 +495,12 @@ impl Studio {
     }
 }
 
-async fn inspect_folder(game: &Game, slot: &Slot, path: PathBuf, progress: &mut (impl FnMut(&Progress) + Send)) -> Result<Binding> {
+async fn inspect_folder(
+    game: &Game,
+    slot: &Slot,
+    path: PathBuf,
+    progress: &mut (impl FnMut(&Progress) + Send),
+) -> Result<Binding> {
     let id = game.id.as_str();
     let p = game.package()?;
     // Reading the signed release's known file set is sufficient to recover a
@@ -530,7 +560,12 @@ async fn inspect_folder(game: &Game, slot: &Slot, path: PathBuf, progress: &mut 
     Ok(b)
 }
 
-async fn verify_binding(game: &Game, b: &Binding, deep: bool, progress: &mut (impl FnMut(&Progress) + Send)) -> Result<()> {
+async fn verify_binding(
+    game: &Game,
+    b: &Binding,
+    deep: bool,
+    progress: &mut (impl FnMut(&Progress) + Send),
+) -> Result<()> {
     let trusted = b.trusted(game.package()?)?;
     let inst = if let Some(index) = &b.recovered {
         install::verify_recovered_progress(&b.root, &game.id, index, deep, progress).await?
@@ -598,3 +633,7 @@ mod tests {
         assert!(!app.store.get().games.contains_key("fotw"));
     }
 }
+
+#[cfg(test)]
+#[path = "activation_tests.rs"]
+mod activation_tests;

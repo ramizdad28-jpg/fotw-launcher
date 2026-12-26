@@ -173,8 +173,14 @@ pub fn connect(
     // A previous attempt may have completed the junction but failed to save
     // settings. Only accept that exact, direct connection to the same target.
     if !present.is_empty() {
-        ensure!(present.len() == 1 && present[0] == new.join(PROJECT).join("Saved"), TARGET);
-        ensure!(inspect(&new, game_id, Some(&anchor), true)? == Some(anchor.clone()), TARGET);
+        ensure!(
+            present.len() == 1 && present[0] == new.join(PROJECT).join("Saved"),
+            TARGET
+        );
+        ensure!(
+            inspect(&new, game_id, Some(&anchor), true)? == Some(anchor.clone()),
+            TARGET
+        );
         return Ok(Some(anchor));
     }
     ensure!(separate(&new, &anchor), TARGET);
@@ -428,7 +434,10 @@ mod tests {
         assert_eq!(anchor, original.canonicalize().unwrap());
         // Retrying after a failed settings write must neither create a second
         // link nor adopt a different save folder.
-        assert_eq!(connect(&old, &new, "fotw", None).unwrap(), Some(anchor.clone()));
+        assert_eq!(
+            connect(&old, &new, "fotw", None).unwrap(),
+            Some(anchor.clone())
+        );
         assert_eq!(identity(&anchor).unwrap(), id);
         assert!(verify(&new, "fotw", None).is_err());
         verify(&new, "fotw", Some(&anchor)).unwrap();

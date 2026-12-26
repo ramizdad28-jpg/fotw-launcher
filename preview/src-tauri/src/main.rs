@@ -45,7 +45,11 @@ async fn perform(
         Action::ForgetKey => "Ключ доступа",
     };
     let on_exit = app.clone();
-    let event = if matches!(action, Action::Transfer { .. }) { "transfer" } else { "verification" };
+    let event = if matches!(action, Action::Transfer { .. }) {
+        "transfer"
+    } else {
+        "verification"
+    };
     st.perform(
         &id,
         action,

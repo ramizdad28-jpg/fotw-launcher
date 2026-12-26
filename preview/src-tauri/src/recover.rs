@@ -206,7 +206,9 @@ mod tests {
             .unwrap();
         assert_eq!(events[0].done, 0);
         // Until the full pin matches, reporting a successful finish is forbidden.
-        assert!(events.iter().all(|p| p.total == 11 && p.done < p.total && p.file == "Проверка файлов"));
+        assert!(events
+            .iter()
+            .all(|p| p.total == 11 && p.done < p.total && p.file == "Проверка файлов"));
         drop((leases, verification));
         assert_eq!(t.files.len(), 2);
         assert_eq!(

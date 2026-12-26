@@ -174,14 +174,16 @@ async fn validation_and_full_integrity_report_only_verified_byte_counts() {
     let (_dir, root, manifest) = fixture(b"program", &[]);
     for (deep, expected) in [(false, 14), (true, 21)] {
         let mut events = Vec::new();
-        verify_progress(&root, "fotw", Some(&manifest), deep, &mut |p| events.push(p.clone()))
-            .await
-            .unwrap();
+        verify_progress(&root, "fotw", Some(&manifest), deep, &mut |p| {
+            events.push(p.clone())
+        })
+        .await
+        .unwrap();
         assert_eq!(events.first().unwrap().done, 0);
         assert_eq!(events.last().unwrap().done, expected);
-        assert!(events.iter().all(|p| p.total == expected
-            && p.file == "Проверка файлов"
-            && p.retry.is_empty()));
+        assert!(events
+            .iter()
+            .all(|p| p.total == expected && p.file == "Проверка файлов" && p.retry.is_empty()));
         assert!(events.windows(2).all(|pair| pair[0].done < pair[1].done));
     }
 }
@@ -212,9 +214,11 @@ async fn launch_rechecks_same_size_pak_after_successful_validation() {
     // The lightweight startup check still validates only code and sizes.
     verify(&root, "fotw", Some(&manifest), false).await.unwrap();
     let mut events = Vec::new();
-    let error = launch_progress(&root, "fotw", Some(&manifest), &mut |p| events.push(p.clone()))
-        .await
-        .unwrap_err();
+    let error = launch_progress(&root, "fotw", Some(&manifest), &mut |p| {
+        events.push(p.clone())
+    })
+    .await
+    .unwrap_err();
     assert!(error.to_string().contains("Контрольная сумма"));
     assert_eq!(events[0].done, 0);
     assert!(events.iter().all(|p| p.done < p.total && p.total == 21));
@@ -277,9 +281,11 @@ async fn windows_offline_spawn_uses_verified_exe_args_and_working_directory() {
     assert!(fs::write(root.join(DLL), b"replaced").is_err());
     drop(checked);
     let mut events = Vec::new();
-    let mut child = launch_progress(&root, "fotw", Some(&manifest), &mut |p| events.push(p.clone()))
-        .await
-        .unwrap();
+    let mut child = launch_progress(&root, "fotw", Some(&manifest), &mut |p| {
+        events.push(p.clone())
+    })
+    .await
+    .unwrap();
     assert!(child.wait().unwrap().success());
     assert_eq!(events.first().unwrap().done, 0);
     let last = events.last().unwrap();

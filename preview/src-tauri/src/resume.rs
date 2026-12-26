@@ -32,10 +32,18 @@ pub fn seal(
     destination: &Path,
 ) -> Result<String> {
     let dir = destination.parent().ok_or_else(|| anyhow!(RECORD))?;
-    let name = dir.file_name().and_then(|n| n.to_str()).ok_or_else(|| anyhow!(RECORD))?;
+    let name = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| anyhow!(RECORD))?;
     ensure!(
         valid_slot(name)
-            && destination == library.join("RAMVERIC Preview").join(id).join(name).join("game")
+            && destination
+                == library
+                    .join("RAMVERIC Preview")
+                    .join(id)
+                    .join(name)
+                    .join("game")
             && old != Some(destination),
         RECORD
     );
@@ -66,7 +74,13 @@ pub fn destination(
     {
         return None;
     }
-    Some(library.join("RAMVERIC Preview").join(id).join(entry.slot).join("game"))
+    Some(
+        library
+            .join("RAMVERIC Preview")
+            .join(id)
+            .join(entry.slot)
+            .join("game"),
+    )
 }
 
 #[cfg(test)]
@@ -82,7 +96,10 @@ mod tests {
         let lookup = |id: &str, digest: &str, library: &Path, prev: Option<&Path>| {
             destination(Some(&sealed), id, digest, library, prev)
         };
-        assert_eq!(lookup("fotw", "hash", base, Some(&old)), Some(target.clone()));
+        assert_eq!(
+            lookup("fotw", "hash", base, Some(&old)),
+            Some(target.clone())
+        );
         assert!(lookup("fotw", "new", base, Some(&old)).is_none());
         assert!(lookup("other", "hash", base, Some(&old)).is_none());
         assert!(lookup("fotw", "hash", base, None).is_none());

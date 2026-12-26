@@ -4,7 +4,9 @@
 //! passing a manifest. Never deserialize a Manifest from WebView arguments here.
 
 use anyhow::{anyhow, bail, ensure, Result};
-use fotw_core::{check_rel_path, hash_file, is_user_data, Installed, Manifest, Progress, STATE_DIR};
+use fotw_core::{
+    check_rel_path, hash_file, is_user_data, Installed, Manifest, Progress, STATE_DIR,
+};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -480,7 +482,9 @@ async fn inspect(
     let mut verification = Verification::start(&checked.index, deep, report)?;
     for entry in checked.index.files.values() {
         if deep || runtime(&entry.path) {
-            let hash = verification.digest(&checked.root.join(&entry.path), report).await?;
+            let hash = verification
+                .digest(&checked.root.join(&entry.path), report)
+                .await?;
             ensure!(
                 hash == entry.sha256,
                 "Контрольная сумма файла игры не совпала. Запуск отменён. Восстановите установку или выберите другую папку."
