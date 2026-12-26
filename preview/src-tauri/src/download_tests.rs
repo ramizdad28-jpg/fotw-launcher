@@ -318,3 +318,91 @@ async fn rejects_saved_windows_devices_unexpected_dll_and_hard_link() -> Result<
     assert!(server.hits().is_empty());
     setup.intact()
 }
+
+// Cross the real catalog, transfer and installation boundaries using only a
+// local signing identity. No test key or alternate endpoint is compiled into
+// the application.
+#[tokio::test]
+async fn signed_first_install_then_side_by_side_update_is_verifiable_offline() -> Result<()> {
+    use crate::{catalog, install};
+
+    let tmp = tempfile::tempdir()?;
+    let (secret, public) = fotw_core::generate_key();
+    let mut first = manifest();
+    first.version = "1.2.3".into();
+    first.files.push(entry("notes/empty.txt", b""));
+    let initial = fotw_core::seal(&secret, &first)?;
+    let package = catalog::Package {
+        version: first.version.clone(),
+        source: "https://example.invalid".into(),
+        channel: first.channel.clone(),
+        public_key: public,
+        sha256: catalog::digest(&initial)?,
+        size: first.total_size(),
+        exe: first.exe.clone(),
+        track_channel: true,
+        requires_key: false,
+    };
+
+    let mut next = first.clone();
+    next.version = "1.2.4".into();
+    next.files[1] = entry(EXE, b"second object");
+    let update = fotw_core::seal(&secret, &next)?;
+    let server = Server::start(vec![
+        Reply::Full(serde_json::to_vec(&initial)?),
+        Reply::Full(COMMON.to_vec()),
+        Reply::Full(UPDATE.to_vec()),
+        Reply::Full(serde_json::to_vec(&update)?),
+        Reply::Full(b"second object".to_vec()),
+    ])?;
+
+    let (_, signed) = server.client.signed_manifest(&package.channel, &package.public_key).await?;
+    let verified = package.trusted(&signed)?;
+    let original = stage(
+        tmp.path(), "sample", None, &server.client, &verified, flag(), |_| {}
+    ).await?.unwrap();
+    assert!(original.starts_with(tmp.path().join("RAMVERIC Preview/sample")));
+    assert_eq!(fs::metadata(original.join("notes/empty.txt"))?.len(), 0);
+    install::verify(&original, "sample", Some(&verified), true).await?;
+    fs::create_dir_all(original.join(SAVE).parent().unwrap())?;
+    fs::write(original.join(SAVE), b"previous save")?;
+    let old_index = fs::read(original.join(".fotw/installed.json"))?;
+
+    let (_, newer) = server.client.signed_manifest(&package.channel, &package.public_key).await?;
+    catalog::monotonic(&signed, &newer, &package)?;
+    let next_verified = package.trusted(&newer)?;
+    let candidate = stage(
+        tmp.path(), "sample", Some(&original), &server.client, &next_verified, flag(), |_| {}
+    ).await?.unwrap();
+    assert_eq!(server.hits().len(), 5);
+    drop(server);
+
+    assert_ne!(original, candidate);
+    assert_eq!(fs::read(original.join(EXE))?, UPDATE);
+    assert_eq!(fs::read(original.join(SAVE))?, b"previous save");
+    assert_eq!(fs::read(original.join(".fotw/installed.json"))?, old_index);
+    assert_eq!(fs::read(candidate.join(EXE))?, b"second object");
+    assert!(!candidate.join(SAVE).exists());
+    install::verify(&original, "sample", Some(&package.trusted(&signed)?), true).await?;
+    install::verify(&candidate, "sample", Some(&package.trusted(&newer)?), true).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn final_scan_detects_same_size_corruption_after_transfer() -> Result<()> {
+    let setup = Fixture::new()?;
+    let server = Server::start(vec![Reply::Full(UPDATE.to_vec())])?;
+    let mut simulated_corruption = false;
+    let failure = stage(
+        &setup.library, "fotw", Some(&setup.old), &server.client, &manifest(), flag(),
+        |p| {
+            if !simulated_corruption && p.file == "Проверка файлов" {
+                fs::write(setup.pending().join(EXE), vec![0; UPDATE.len()]).unwrap();
+                simulated_corruption = true;
+            }
+        },
+    ).await.unwrap_err();
+    assert!(simulated_corruption);
+    assert_eq!(failure.to_string(), BAD_HASH);
+    setup.intact()
+}

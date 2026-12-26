@@ -1,0 +1,306 @@
+use crate::{
+    catalog::{self, Game},
+    download, install, saves,
+    storage::{self,Binding, Settings, Slot, Store},
+    vault,
+};
+use anyhow::{anyhow, bail, ensure, Result};
+use fotw_core::{Client, Envelope, Progress};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+use std::path::{Path,PathBuf};
+use std::sync::{Arc, Mutex, atomic::{AtomicBool,Ordering}};
+use std::time::Duration;
+
+const KEY:&str="Нужен ключ доступа к игре. Укажите его для загрузки. Установленная игра запускается без ключа.";
+const OFFLINE:&str="Сервер загрузки недоступен. Проверьте подключение к интернету и повторите попытку. Установленная игра доступна без сети.";
+const BAD:&str="Не удалось подтвердить подпись или целостность пакета. Загрузка остановлена.";
+const CORRUPT:&str="Не удалось открыть ключ этого пользователя Windows. Введите его заново.";
+const BUSY:&str="Дождитесь завершения операции или приостановите загрузку.";
+
+#[derive(Deserialize)]
+#[serde(tag="op",rename_all="snake_case",deny_unknown_fields)]
+pub enum Action {
+    Find,
+    Link{path:PathBuf},
+    Validate,
+    Deep,
+    Play,
+    Rollback,
+    Check{key:Option<String>},
+    Transfer{digest:String},
+    ForgetKey,
+}
+
+#[derive(Deserialize)]
+#[serde(tag="op",rename_all="snake_case",deny_unknown_fields)]
+pub enum Preference {
+    Library{path:PathBuf},
+    Theme{value:String},
+    Direct{value:bool},
+}
+
+pub struct Studio {
+    pub store:Store,
+    games:Vec<Game>,
+    gate:tokio::sync::Mutex<()>,
+    stop:Arc<AtomicBool>,
+    running:Arc<Mutex<BTreeSet<String>>>,
+    pub config:PathBuf,
+    pub local:PathBuf,
+}
+
+fn network_error(e:anyhow::Error)->anyhow::Error {
+    let msg=e.to_string();
+    if msg.starts_with("KEY:") {
+        anyhow!("Сервер отклонил ключ доступа. Проверьте его и повторите попытку.")
+    } else if msg.contains("подпис") || msg.contains("манифест") || msg.contains("канал") || msg.contains("читается") {
+        anyhow!(BAD)
+    } else if msg.contains("на сервере нет") {
+        anyhow!("Сервер не нашёл пакет этой игры. Повторите проверку позже.")
+    } else {anyhow!(OFFLINE)}
+}
+
+fn access(game:&Game, slot:&Slot, key:Option<&str>, direct:bool) -> Result<Client> {
+    let p=game.package()?;
+    let token=if let Some(value)=key {
+        value.trim().to_owned()
+    }else if let Some(saved)=&slot.key {
+        vault::open(saved).map_err(|_|anyhow!(CORRUPT))?
+    }else{String::new()};
+    ensure!(!p.requires_key || !token.is_empty(),KEY);
+    ensure!(token.len()<=4096 && token.bytes().all(|c|c.is_ascii_graphic()),"Проверьте символы в ключе доступа.");
+    let mut client=Client::new(&p.source,&token).map_err(|_|anyhow!(OFFLINE))?;
+    client.direct=direct && game.id=="fotw";
+    Ok(client)
+}
+
+async fn signed(client:&Client,game:&Game,slot:&Slot) -> Result<Envelope> {
+    let p=game.package()?;
+    let (_,envelope)=tokio::time::timeout(Duration::from_secs(22),client.signed_manifest(&p.channel,&p.public_key))
+        .await.map_err(|_|anyhow!(OFFLINE))?.map_err(network_error)?;
+    p.trusted(&envelope)?;
+    if let Some(e)=&slot.available {catalog::monotonic(e,&envelope,p)?}
+    if let Some(e)=slot.active.as_ref().and_then(|b|b.proof.as_ref()){catalog::monotonic(e,&envelope,p)?}
+    Ok(envelope)
+}
+
+fn pack_view(game:&Game,s:&Settings)->Value {
+    let mut out=json!({
+        "id":game.id,"title":game.title,"tag":game.tag,"description":game.description,
+        "media":game.media,"caption":game.caption,"news":game.news,
+        "ready":false
+    });
+    let Some(ref p)=game.package else{return out};
+    let slot=s.slot(game);
+    out["ready"]=true.into();
+    out["installed"]=json!(slot.active.as_ref().map(|b|(&b.root,&b.version)));
+    out["previous"]=json!(slot.previous.as_ref().map(|b|(&b.root,&b.version)));
+    out["version"]=json!(p.version);
+    out["size"]=json!(p.size);
+    out["channel"]=json!(p.channel);
+    out["exe"]=json!(p.exe);
+    out["key_required"]=p.requires_key.into();
+    out["has_key"]=slot.key.is_some().into();
+    out["pending"]=json!(slot.pending);
+    if let Some(e)=slot.available.as_ref() {
+        if let Ok(m)=p.trusted(e) {
+            out["version"]=json!(m.version);
+            out["size"]=json!(m.total_size());
+            out["news"]=json!(m.news);
+            out["digest"]=json!(catalog::digest(e).ok());
+        }
+    }
+    out
+}
+
+fn valid_library(p:&Path)->bool{
+    #[cfg(windows)]
+    if !matches!(p.components().next(),Some(std::path::Component::Prefix(prefix))
+        if matches!(prefix.kind(),std::path::Prefix::Disk(_))) {return false}
+    p.is_absolute() && !p.components().any(|c| matches!(c,std::path::Component::ParentDir)) && p.is_dir()
+}
+
+impl Studio {
+    pub fn new(dir:PathBuf,config:PathBuf,local:PathBuf)->Result<Self>{
+        let store=Store::open(dir,local.join("RAMVERIC"));
+        Ok(Self{store,games:catalog::load()?,gate:Default::default(),stop:Default::default(),
+            running:Default::default(),config,local})
+    }
+    pub fn view(&self)->Value {
+        let s=self.store.get();
+        let running=self.running.lock().unwrap_or_else(|e|e.into_inner()).clone();
+        json!({
+            "games":self.games.iter().map(|game|pack_view(game,&s)).collect::<Vec<_>>(),
+            "library":s.library,"theme":s.theme,"direct":s.direct,
+            "warning":self.store.warning(),"running":running,
+            "build":env!("CARGO_PKG_VERSION")
+        })
+    }
+    pub fn preference(&self,choice:Preference)->Result<()> {
+        match choice {
+            Preference::Theme{value}=>{
+                ensure!(matches!(value.as_str(),"dark"|"light"),"Выберите светлую или тёмную тему.");
+                self.store.change(|s|s.theme=value)
+            },
+            Preference::Library{path}=>{
+                let _guard=self.gate.try_lock().map_err(|_|anyhow!(BUSY))?;
+                ensure!(valid_library(&path),"Выберите существующую папку на локальном диске.");
+                self.store.change(|s|s.library=path)
+            },
+            Preference::Direct{value}=>{
+                self.store.change(|s|s.direct=value)
+            }
+        }
+    }
+    pub fn pause(&self) {self.stop.store(true,Ordering::Release)}
+
+    pub async fn perform(
+        &self,id:&str,action:Action,
+        progress:impl FnMut(&Progress)+Send,
+        exited:impl FnOnce(String,i32)+Send+'static
+    )->Result<Value>{
+        let _guard=self.gate.try_lock().map_err(|_|anyhow!(BUSY))?;
+        let game=self.games.iter().find(|g|g.id==id).ok_or_else(||anyhow!("Игры нет в каталоге."))?;
+        let p=game.package()?;
+        let settings=self.store.get();
+        let slot=settings.slot(game);
+        let active=||slot.active.as_ref().ok_or_else(||anyhow!("Игра не установлена. Выберите папку или установите игру."));
+        if self.running.lock().unwrap_or_else(|e|e.into_inner()).contains(id)
+            && !matches!(&action,Action::Check{..}|Action::Validate|Action::ForgetKey) {
+            bail!("Игра запущена. Закройте её перед этой операцией.");
+        }
+        match action {
+            Action::Find=>{
+                ensure!(id=="fotw","Автоматический поиск доступен только для FOTW.");
+                return Ok(json!({"path":storage::legacy_path(&self.config,&self.local)?}))
+            }
+            Action::Link{path}=>{
+                let binding=if let Some(b)=slot.active.iter().chain(slot.previous.iter()).find(|b| b.root==path) {
+                    verify_binding(game,b,true).await?;
+                    b.clone()
+                }else{
+                    // Prefer the pinned existing installation even when a newer
+                    // manifest has been checked for a different directory.
+                    let (inst,proof)=match install::verify(&path,id,None,true).await {
+                        Ok(inst)=>(inst,None),
+                        Err(e)=>{
+                            let Some(proof)=slot.available.clone() else{return Err(e)};
+                            let m=p.trusted(&proof)?;
+                            (install::verify(&path,id,Some(&m),true).await?,Some(proof))
+                        }
+                    };
+                    let b=Binding{root:path,version:inst.version.ok_or_else(||anyhow!(BAD))?,proof,anchor:None};
+                    b.check_anchor(id).await?;
+                    b
+                };
+                self.store.change(|s|s.edit(id).activate(binding))?;
+            }
+            Action::Validate=>{verify_binding(game,active()?,false).await?;}
+            Action::Deep=>{verify_binding(game,active()?,true).await?;}
+            Action::Play=>{
+                let current=active()?;
+                let trusted=current.trusted(p)?;
+                current.check_anchor(id).await?;
+                let mut child=install::launch(&current.root,id,trusted.as_ref()).await?;
+                let id=id.to_owned();
+                let running=self.running.clone();
+                running.lock().unwrap_or_else(|e|e.into_inner()).insert(id.clone());
+                std::thread::spawn(move||{
+                    let code=child.wait().ok().and_then(|status|status.code()).unwrap_or(-1);
+                    running.lock().unwrap_or_else(|e|e.into_inner()).remove(&id);
+                    exited(id,code);
+                });
+            }
+            Action::Rollback=>{
+                let prior=slot.previous.ok_or_else(||anyhow!("Нет предыдущей установки."))?;
+                verify_binding(game,&prior,true).await?;
+                self.store.change(|s|s.edit(id).activate(prior))?;
+            }
+            Action::Check{key}=>{
+                let clean=key.as_deref().map(str::trim).filter(|v|!v.is_empty());
+                let client=access(game,&slot,clean,settings.direct)?;
+                let verified=signed(&client,game,&slot).await?;
+                let digest=catalog::digest(&verified)?;
+                let saved=clean.map(vault::seal).transpose().map_err(|_|anyhow!(CORRUPT))?;
+                self.store.change(|s|{
+                    let target=s.edit(id);
+                    if let Some(sealed)=saved {target.key=Some(sealed)}
+                    if target.pending.as_ref()!=Some(&digest){target.pending=None}
+                    target.available=Some(verified);
+                })?;
+            }
+            Action::ForgetKey=>{
+                self.store.change(|s|s.edit(id).key=None)?;
+            }
+            Action::Transfer{digest}=>{
+                self.stop.store(false,Ordering::Release);
+                let proof=slot.available.as_ref().ok_or_else(||anyhow!("Сначала проверьте доступную версию."))?;
+                let m=p.trusted(proof)?;
+                ensure!(catalog::digest(proof)?==digest,"Версия изменилась. Подтвердите её повторно.");
+                if let Some(active)=slot.active.as_ref() {
+                    if let Some(prev)=active.proof.as_ref(){catalog::monotonic(prev,proof,p)?}
+                }
+                let client=access(game,&slot,None,settings.direct)?;
+                let existing=slot.active.as_ref().map(|old|old.root.as_path());
+                let old_anchor=match &slot.active {
+                    Some(old)=>old.check_anchor(id).await?,
+                    None=>None,
+                };
+                self.store.change(|s|s.edit(id).pending=Some(digest))?;
+                let destination=download::stage(&settings.library,id,existing,&client,&m,self.stop.clone(),progress).await?;
+                let Some(root)=destination else{return Ok(json!({"paused":true,"view":self.view()}))};
+                install::verify(&root,id,Some(&m),false).await?;
+                let mut candidate=Binding{root,version:m.version,proof:Some(proof.clone()),anchor:None};
+                if let Some(old)=existing {
+                    let old=old.to_owned();
+                    let name=id.to_owned();
+                    candidate=tokio::task::spawn_blocking(move||->Result<Binding>{
+                        let anchor=saves::connect(&old,&candidate.root,&name,old_anchor.as_deref())?;
+                        candidate.bind_saves(&name,anchor)?;
+                        Ok(candidate)
+                    }).await.map_err(|_|anyhow!("Не удалось проверить сохранения. Активна старая версия."))??;
+                }
+                candidate.check_anchor(id).await?;
+                self.store.change(|s|s.edit(id).activate(candidate))?;
+            }
+        }
+        Ok(json!({"view":self.view()}))
+    }
+}
+async fn verify_binding(game:&Game,b:&Binding,deep:bool)->Result<()> {
+    let trusted=b.trusted(game.package()?)?;
+    let inst=install::verify(&b.root,&game.id,trusted.as_ref(),deep).await?;
+    ensure!(inst.version.as_ref()==Some(&b.version),BAD);
+    b.check_anchor(&game.id).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn offline_check_does_not_change_the_active_installation() {
+        let tmp=tempfile::tempdir().unwrap();
+        let app=Studio::new(tmp.path().join("preview"),tmp.path().into(),tmp.path().into()).unwrap();
+        let game=&app.games[0];
+        let mut slot=Slot::default();
+        slot.active=Some(Binding{root:tmp.path().join("old"),version:"test".into(),proof:None,anchor:None});
+        let server=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client=Client::new(&format!("http://{}",server.local_addr().unwrap()),"").unwrap();
+        drop(server);
+        assert_eq!(signed(&client,game,&slot).await.err().unwrap().to_string(),OFFLINE);
+        assert!(slot.active.unwrap().root.ends_with("old"));
+    }
+    #[tokio::test]
+    async fn unconfigured_game_refuses_even_direct_ipc_and_missing_keys_do_not_go_online(){
+        let t=tempfile::tempdir().unwrap();
+        let app=Studio::new(t.path().join("preview"),t.path().into(),t.path().into()).unwrap();
+        for id in ["backrooms","civifront","wings","../other"] {
+            assert!(app.perform(id,Action::Transfer{digest:String::new()},|_|{},|_,_|{}).await.is_err());
+        }
+        assert_eq!(app.perform("fotw",Action::Check{key:None},|_|{},|_,_|{}).await.unwrap_err().to_string(),KEY);
+        assert!(!app.store.get().games.contains_key("fotw"));
+    }
+}

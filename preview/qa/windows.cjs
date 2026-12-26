@@ -182,8 +182,11 @@ async function settle(page) {
     await Promise.all([...document.images]
       .filter(i => i.getClientRects().length && i.getBoundingClientRect().top < innerHeight)
       .map(i => i.decode()));
-    const transitions = document.getAnimations().filter(a => a.effect?.getComputedTiming().endTime < 800);
-    await Promise.allSettled(transitions.map(a => a.finished));
+    const transitions = document.getAnimations().filter(a => a.playState === 'running' && a.effect?.getComputedTiming().endTime < 800);
+    if (transitions.length) await Promise.race([
+      Promise.allSettled(transitions.map(a => a.finished)),
+      new Promise(resolve => setTimeout(resolve,900))
+    ]);
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   });
 }
@@ -433,7 +436,8 @@ async function restarted(session, expectedTheme, nextTheme) {
 }
 
 async function testFixture() {
-  const folder = path.resolve(synthetic);
+  const fixture = require('./fixture.cjs');
+  const {game:folder} = await fixture.verifySynthetic(path.resolve(synthetic));
   const marker = path.join(folder,'started.txt');
   const save = path.join(folder,'FallenOfTheWild','Saved','SaveGames','check.sav');
   const snapshot = await fs.readFile(save);
@@ -461,12 +465,34 @@ async function testFixture() {
     await assert.rejects(fs.access(marker),{code:'ENOENT'});
     await shot(session,'offline');
     await page.locator('#primary').click();
-    await eventually(async () => (await fs.stat(marker)).isFile(),'synthetic process marker',20000);
+    await eventually(async () => (await fs.readFile(marker,'utf8')) === fixture.marker,'synthetic process marker',20000);
+    assert.deepEqual(await fs.readFile(save),snapshot);
+    trace('offline test EXE created its marker after restart; synthetic save unchanged');
+
+    phase = 'same-size corrupt EXE must be refused at launch';
+    await expectPrimary(page,'Играть');
+    // On Windows the native test process can still own the file for a few
+    // milliseconds after creating its marker. Wait only for that lock.
+    for (let i=0;;i++) {
+      try {
+        await fixture.damageSynthetic(folder);
+        break;
+      } catch (e) {
+        if (i >= 20 || !['EBUSY','EPERM','EACCES'].includes(e.code)) throw e;
+        await delay(150);
+      }
+    }
+    await page.locator('#primary').click();
+    await page.locator('#game-error').filter({hasText:/Контрольная сумма файла игры не совпала/iu}).waitFor();
+    await expectPrimary(page,'Указать папку');
+    await shot(session,'blocked');
+    assert.equal(await fs.readFile(marker,'utf8'),fixture.marker,'Test process ran twice');
     assert.deepEqual(await fs.readFile(save),snapshot);
     await page.context().setOffline(false);
-    trace('offline test EXE created its marker after restart; synthetic save unchanged');
+    trace('same-size corrupt EXE blocked with an explicit checksum error; no second start');
   });
   assert.deepEqual(await fs.readFile(save),snapshot);
+  assert.equal(await fs.readFile(marker,'utf8'),fixture.marker);
   report.saveSha256 = sha256(snapshot);
 }
 
