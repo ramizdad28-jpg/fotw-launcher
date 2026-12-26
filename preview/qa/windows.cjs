@@ -4,7 +4,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs/promises');
 const net = require('node:net');
@@ -62,6 +62,28 @@ function listen(server) {
   });
 }
 
+// On elevated Windows runners WebView2 150+ ignores environment overrides.
+// Configure only these two executables on a disposable, isolated CI runner.
+// This policy and the debugging port are never part of the launcher itself.
+function webviewAutomation(args) {
+  const name = path.basename(binary);
+  assert(['RAMVERIC-Launcher-Preview.exe','Preview-FIXTURE-ONLY.exe'].includes(name));
+  const key = 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments';
+  const reg = (verb,more=[]) => spawnSync(path.join(process.env.SystemRoot,'System32','reg.exe'),
+    [verb,key,'/v',name,...more], {encoding:'utf8',windowsHide:true});
+  if (reg('query').status === 0) throw new Error('Refusing to overwrite an existing WebView2 test policy');
+  if (reg('add',['/t','REG_SZ','/d',args,'/f']).status!==0) throw new Error('Cannot set the runner WebView2 test policy');
+  let active=true;
+  const clear=() => {
+    if (!active) return;
+    if (reg('delete',['/f']).status!==0) throw new Error('Cannot clear the runner WebView2 test policy');
+    active=false;
+    process.off('exit',clear);
+  };
+  process.once('exit',clear);
+  return clear;
+}
+
 async function start(factor) {
   phase = 'WebView2 start ' + factor;
   const holder = net.createServer();
@@ -91,10 +113,11 @@ async function start(factor) {
     ].join(' ')
   });
   await Promise.all([env.APPDATA, env.LOCALAPPDATA].map(dir => fs.mkdir(dir, {recursive:true})));
+  const clearPolicy = webviewAutomation(env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS);
   const child = spawn(binary, [], { cwd: scratch, env, stdio: 'ignore' });
   let spawnError;
   child.once('error', e => { spawnError = e; });
-  const session = {child};
+  const session = {child,clearPolicy};
   try {
     await eventually(async () => {
       if (spawnError || child.exitCode !== null) return true;
@@ -130,7 +153,8 @@ async function start(factor) {
   }
 }
 
-async function teardown({child, browser}) {
+async function teardown({child, browser, clearPolicy}) {
+  clearPolicy();
   if (child.exitCode === null && !child.killed) child.kill();
   if (browser) await browser.close().catch(() => {});
 }

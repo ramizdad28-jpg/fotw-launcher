@@ -49,6 +49,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path dist, evidence | Out-Null
           Copy-Item -LiteralPath 'preview/src-tauri/target/release/ramveric-preview.exe' -Destination 'dist/RAMVERIC-Launcher-Preview.exe'
+          Copy-Item -LiteralPath 'preview/Проверка Preview.txt' -Destination 'dist/Проверка Preview.txt'
           $exe = (Resolve-Path 'dist/RAMVERIC-Launcher-Preview.exe').Path
           $sha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           Set-Content -LiteralPath 'dist/SHA256SUMS.txt' -Value "$sha  RAMVERIC-Launcher-Preview.exe" -Encoding ascii
