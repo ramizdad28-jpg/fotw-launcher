@@ -10,26 +10,28 @@ concurrency:
 jobs:
   preview:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Inventory public studio artwork for the Preview
-        shell: pwsh
+      - name: Verify the official media list
         run: |
-          $uri = 'https://fallen-of-the-wild.pages.dev/'
-          $html = (Invoke-WebRequest -Uri $uri -TimeoutSec 30).Content
-          foreach ($line in ($html -split "`n")) {
-            if ($line -match '(?i)\.(?:png|webp|jpg|jpeg|svg|avif|js)|backrooms|civifront|wings|wreckage|ramveric|<title') {
+          $uri = 'https://fallen-of-the-wild.pages.dev/assets/main.js'
+          $js = (Invoke-WebRequest -Uri $uri -TimeoutSec 30).Content
+          foreach ($line in ($js -split "`n")) {
+            if ($line -match '(?i)\.(?:png|webp|jpg|jpeg|svg|avif)|screen-|gallery|shots') {
               Write-Output ("art " + $line.Trim().Substring(0,[Math]::Min(600,$line.Trim().Length)))
             }
           }
-      - name: Verify the native runtime
-        shell: pwsh
-        run: |
-          Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application" -Directory | Select-Object Name
-          Get-Command msedge* -ErrorAction SilentlyContinue
-          Add-Type -AssemblyName System.Windows.Forms
-          [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          npm view playwright-core version
+          $info = Invoke-RestMethod -Uri 'https://registry.npmjs.org/playwright-core/1.66.1'
+          Write-Host "integrity $($info.dist.integrity)"
+          Set-Content -Path env.txt -Value "WebView2"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: preview-preflight
+          retention-days: 1
+          path: env.txt
