@@ -1,0 +1,13 @@
+const fs = require('node:fs'), crypto = require('node:crypto');
+const path = require('node:path');
+const dir = process.argv[2];
+const installer = fs.readFileSync(path.join(dir, 'FOTW-Launcher-Setup.exe'));
+const info = JSON.parse(fs.readFileSync(path.join(dir, 'latest.json'),'utf8'));
+const pk = crypto.createPublicKey({key:Buffer.concat([Buffer.from('302a300506032b6570032100','hex'),Buffer.from('bOO/vR3QaXdHSyObIguUN/YsudNDi/swHaJbkCGaWOI=','base64')]),format:'der',type:'spki'});
+const version='0.4.0';
+const url='https://github.com/ramizdad28-jpg/fotw-launcher/releases/download/v0.4.0/FOTW-Launcher-Setup.exe';
+const hash = crypto.createHash('sha256').update(installer).digest('hex');
+if(info.version !== version || info.url !== url || info.sha256 !== hash || hash !== process.env.REVIEWED_SHA) throw Error('Wrong release identity');
+if(!crypto.verify(null, Buffer.from([version,url,hash].join('\n')),pk,Buffer.from(info.metadata_sig,'base64'))) throw Error('Metadata signature rejected');
+if(!crypto.verify(null,installer,pk,Buffer.from(info.sig,'base64')))throw Error('Installer signature rejected');
+console.log('VERIFIED', version, hash, 'metadata_sig=OK sig=OK');

@@ -1,0 +1,73 @@
+[
+  {
+    "id": "fotw",
+    "title": "Fallen of the Wild",
+    "tag": "Кооперативный хоррор",
+    "description": "Двое альпинистов в закрытой долине Антарктиды. Держитесь вместе и не шумите у колокола.",
+    "media": [
+      "fotw-3",
+      "fotw-7",
+      "fotw-1",
+      "fotw-6",
+      "fotw-5",
+      "fotw-4",
+      "fotw-2"
+    ],
+    "caption": "Кадры из игры",
+    "news": [
+      {
+        "date": "2026-12-22",
+        "version": "0.0.7",
+        "text": "Обновили зимнее окружение, персонажа, костёр и русскую озвучку. Исправили управление после загрузки и подсказки для совместной игры. Для игры вдвоём обновитесь до 0.0.7."
+      }
+    ],
+    "package": {
+      "version": "0.0.7",
+      "source": "https://fotw-files.fotw-5845a5.workers.dev",
+      "sha256": "72af802cb6f1fce440c4258d919d24782c0910a0fa17e80a3e9281333833d20a",
+      "size": 5087519962,
+      "exe": "FallenOfTheWild.exe",
+      "channel": "alpha",
+      "public_key": "xAlwkZQlwz2rCMuZtMzSsorD+yc5EdirndSwTwkSE10=",
+      "track_channel": true,
+      "requires_key": true
+    }
+  },
+  {
+    "id": "backrooms",
+    "title": "Backrooms: Recovered",
+    "tag": "Лиминальные пространства",
+    "description": "Лампы гудят над пустыми коридорами. За каждым поворотом — те же стены, тот же жёлтый свет. Где вы уже были?",
+    "media": [
+      "backrooms"
+    ],
+    "caption": "Обложка",
+    "news": [],
+    "package": null
+  },
+  {
+    "id": "civifront",
+    "title": "CIVIFRONT",
+    "tag": "Город и современная война",
+    "description": "Современный город на линии фронта. Между жилыми кварталами и стеклянными высотками тянется колонна бронетехники.",
+    "media": [
+      "civifront"
+    ],
+    "caption": "Обложка",
+    "news": [],
+    "package": null
+  },
+  {
+    "id": "wings",
+    "title": "WINGS & WRECKAGE",
+    "tag": "Гражданская авиация",
+    "description": "Над облаками загорается солнце. В кабине большого пассажирского лайнера слышен ровный гул двух двигателей.",
+    "media": [
+      "wings",
+      "airliner"
+    ],
+    "caption": "Концепты",
+    "news": [],
+    "package": null
+  }
+]

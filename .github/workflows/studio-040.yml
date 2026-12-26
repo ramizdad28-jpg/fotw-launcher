@@ -1,0 +1,113 @@
+name: RAMVERIC 0.4.0 Windows qualification
+on:
+  push:
+    branches: [release/ramveric-0.4.0]
+    paths: ['studio/**', '.github/workflows/studio-040.yml']
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'ramizdad28-jpg/fotw-launcher' && github.actor == 'ramizdad28-jpg'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Confirm preview isolation and unchanged legacy client
+        run: |
+          git diff --exit-code 1fbd9ae126a87b6217e0ce7be37daa3f2fd88cba HEAD -- launcher/ worker/ core/ publish/ preview/ .github/workflows/preview.yml .github/workflows/build.yml
+          if ($LASTEXITCODE -ne 0) { throw 'Unexpected changes outside studio client' }
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup override set 1.100.1
+          npm ci --prefix studio/qa --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'QA dependencies' }
+          Get-ChildItem 'studio/qa','studio/ui' -File | Where-Object Extension -In '.cjs','.js' | ForEach-Object {
+            node --check $_.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Invalid JavaScript in $($_.Name)" }
+          }
+      - name: Rust dependency cache (studio only)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            studio/src-tauri/target/release/deps
+            studio/src-tauri/target/release/build
+            studio/src-tauri/target/release/.fingerprint
+          key: rv-studio-win-rust-1.100.1-${{ hashFiles('studio/src-tauri/Cargo.lock','studio/src-tauri/Cargo.toml') }}
+      - name: Original FOTW shared-core regression tests
+        shell: pwsh
+        run: |
+          $env:CARGO_TARGET_DIR = "$pwd/studio/src-tauri/target"
+          $env:CARGO_PROFILE_RELEASE_LTO = "false"
+          $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
+          cargo test --release --locked --package fotw-core --lib
+      - name: Launcher safety and compatibility tests
+        working-directory: studio/src-tauri
+        run: cargo test --release --locked --lib
+      - name: Build current-user NSIS installer
+        working-directory: studio
+        run: npx --yes @tauri-apps/cli@2.13.1 build -- --locked
+      - name: Prepare non-administrator WebView2 session (disposable runner only)
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted runner required' }
+          $file = Join-Path $env:RUNNER_TEMP 'ci-medium.zip'
+          Invoke-WebRequest -Uri 'https://github.com/gerardog/gsudo/releases/download/v2.6.1/gsudo.portable.zip' -OutFile $file
+          if ((Get-FileHash $file -Algorithm SHA256).Hash -ne '21130bf178d7b9891207f00bff56f05b6b363ce9cec7b2d084e45fb12ee51f44') { throw 'Unexpected helper digest' }
+          $folder = Join-Path $env:RUNNER_TEMP 'ci-medium'
+          Expand-Archive -LiteralPath $file -DestinationPath $folder
+          $medium = (Get-ChildItem -LiteralPath $folder -Recurse -Filter 'gsudo.exe' | Where-Object FullName -Match 'x64' | Select-Object -First 1).FullName
+          if (!$medium) { Get-ChildItem $folder -Recurse | Select-Object FullName; throw 'Missing x64 helper' }
+          "RUN_MEDIUM=$medium" | Out-File -Append -Encoding utf8 -FilePath $env:GITHUB_ENV
+      - name: Install original 0.3.2 and new 0.4.0 on fresh Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path dist, evidence | Out-Null
+          $legacy = Join-Path $env:RUNNER_TEMP 'launcher-032.exe'
+          Invoke-WebRequest -Uri "https://github.com/ramizdad28-jpg/fotw-launcher/releases/download/v0.3.2/FOTW-Launcher-Setup.exe" -OutFile $legacy
+          if ((Get-FileHash $legacy).Hash -ne '5522afa28642feb004e699f800100f49d102875d3c53fa50593a1f224de8b18d') { throw 'Unexpected v0.3.2' }
+          $process = Start-Process -FilePath $legacy -ArgumentList '/S' -Wait -WindowStyle Hidden -PassThru
+          if ($process.ExitCode) { throw '0.3.2 setup failed' }
+          $old = Join-Path $env:LOCALAPPDATA 'Fallen of the Wild Launcher/fotw-launcher.exe'
+          $before = (Get-FileHash $old).Hash
+          $setup = @(Get-ChildItem studio/src-tauri/target/release/bundle/nsis -Filter '*.exe' -File)
+          if ($setup.Count -ne 1) {throw 'Expected exactly one installer'}
+          Copy-Item -LiteralPath $setup[0].FullName -Destination dist/FOTW-Launcher-Setup.exe
+          $path = (Resolve-Path dist/FOTW-Launcher-Setup.exe).Path
+          $sha = (Get-FileHash $path).Hash.ToLowerInvariant()
+          Write-Host "Candidate SHA256 $sha"
+          $process = Start-Process -FilePath $path -ArgumentList '/S' -Wait -WindowStyle Hidden -PassThru
+          if ($process.ExitCode) { throw '0.4.0 setup failed' }
+          $new = Join-Path $env:LOCALAPPDATA 'RAMVERIC Launcher/ramveric-launcher.exe'
+          $installed = (Get-FileHash $new).Hash
+          if ($installed -ne (Get-FileHash 'studio/src-tauri/target/release/ramveric-launcher.exe').Hash -or (Get-FileHash $old).Hash -ne $before) {throw 'Unexpected installed bytes'}
+          $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          icacls "$pwd/evidence" /grant "*${sid}:(OI)(CI)M" | Out-Null
+          & $env:RUN_MEDIUM --integrity Medium --wait node "$pwd/studio/qa/windows.cjs" $new "$pwd/evidence" $old
+          if ($LASTEXITCODE -ne 0) { throw 'Installed EXE tests failed' }
+          $report = Get-Content -Raw 'evidence/report.json' | ConvertFrom-Json
+          if (!$report.success -or $installed -ne $report.binarySha256 -or $sha -ne (Get-FileHash $path).Hash -or (Get-FileHash $old).Hash -ne $before) {throw 'Qualification failed'}
+          Set-Content -LiteralPath 'dist/SHA256SUMS.txt' -Value "$sha  FOTW-Launcher-Setup.exe" -Encoding ascii
+          Write-Host "QUALIFIED $sha $env:GITHUB_SHA"
+      - name: Windows evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: studio-040-windows-qa
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Reviewed installer candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: studio-040-installer
+          path: dist/
+          retention-days: 7
+          if-no-files-found: error
