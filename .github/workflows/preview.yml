@@ -26,6 +26,9 @@ jobs:
           rustc --version
           Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application" -Directory | Select-Object Name
           node --check preview/qa/windows.cjs
+          node --check preview/qa/fixture.cjs
+          node --check preview/ui/app.js
+          npm ci --prefix preview/qa --ignore-scripts --no-audit --no-fund
       - name: Rust dependency cache (Preview only)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -42,3 +45,57 @@ jobs:
       - name: Compile the isolated Tauri x64 executable
         working-directory: preview/src-tauri
         run: cargo build --release --locked --bin ramveric-preview
+      - name: Run the distributable on Windows, inspect WebView2 and capture real pages
+        run: |
+          New-Item -ItemType Directory -Path dist, evidence | Out-Null
+          Copy-Item -LiteralPath 'preview/src-tauri/target/release/ramveric-preview.exe' -Destination 'dist/RAMVERIC-Launcher-Preview.exe'
+          $exe = (Resolve-Path 'dist/RAMVERIC-Launcher-Preview.exe').Path
+          $sha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath 'dist/SHA256SUMS.txt' -Value "$sha  RAMVERIC-Launcher-Preview.exe" -Encoding ascii
+          Write-Host "Distributable SHA-256 $sha"
+          node preview/qa/windows.cjs $exe "$pwd/evidence"
+      - name: Offline launch and tampering in an isolated synthetic copy
+        run: |
+          $qa = Join-Path $env:RUNNER_TEMP 'rv-qa'
+          $stub = Join-Path $env:RUNNER_TEMP 'rv-synthetic-game'
+          New-Item -ItemType Directory -Path $qa | Out-Null
+          git archive --format=tar --output="$env:RUNNER_TEMP/rv-qa.tar" HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
+          tar -xf "$env:RUNNER_TEMP/rv-qa.tar" -C "$qa"
+          if ($LASTEXITCODE -ne 0) { throw 'archive expansion failed' }
+          node preview/qa/fixture.cjs "$qa/preview" $stub
+          if ($LASTEXITCODE -ne 0) { throw 'fixture failed' }
+          $env:CARGO_TARGET_DIR = "$pwd/preview/src-tauri/target"
+          cargo build --locked --release --bin ramveric-preview --manifest-path "$qa/preview/src-tauri/Cargo.toml"
+          if ($LASTEXITCODE -ne 0) { throw 'fixture compilation failed' }
+          $testExe = "$qa/Preview-FIXTURE-ONLY.exe"
+          Copy-Item -LiteralPath "$env:CARGO_TARGET_DIR/release/ramveric-preview.exe" -Destination $testExe
+          if ((Get-FileHash $testExe).Hash -eq (Get-FileHash 'dist/RAMVERIC-Launcher-Preview.exe').Hash) { throw 'Fixture cannot be the original executable' }
+          node preview/qa/windows.cjs $testExe "$pwd/evidence" $stub
+          if ($LASTEXITCODE -ne 0) { throw 'synthetic EXE checks failed' }
+      - name: Verify the exact tested bytes
+        run: |
+          $report = Get-Content -Raw 'evidence/report.json' | ConvertFrom-Json
+          $fixture = Get-Content -Raw 'evidence/fixture/report.json' | ConvertFrom-Json
+          $sha = (Get-FileHash -LiteralPath 'dist/RAMVERIC-Launcher-Preview.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
+          if (!$report.success -or !$fixture.success -or $sha -ne $report.binarySha256 -or $sha -eq $fixture.binarySha256) { throw 'Unverified distribution' }
+          foreach ($id in 'fotw','backrooms','civifront','wings') {
+            $s = $report.captures | Where-Object file -eq "$id.png"
+            if ((Get-FileHash "evidence/$id.png").Hash -ne $s.sha256) { throw 'Unexpected screenshot bytes' }
+          }
+          Write-Host "Portable Preview verified. SHA-256 $sha"
+      - name: Windows QA evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: RAMVERIC-Windows-evidence
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Unsigned, portable Preview only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: RAMVERIC-Launcher-Preview-Windows-x64-UNSIGNED
+          path: dist/
+          retention-days: 7
+          if-no-files-found: error
