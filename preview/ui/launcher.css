@@ -129,8 +129,9 @@ body:not([data-game]) #window{background:var(--bg)}
 [data-page=backrooms] .hero h1{color:#fff3ce;line-height:1.08;letter-spacing:.023em;font-size:clamp(54px,6vw,112px)}
 [data-page=backrooms] .hero h1 .subtitle{font:600 .37em/1.3 'Fira Sans',sans-serif;letter-spacing:.45em;color:var(--accent);margin-top:.5em}
 [data-page=civifront] .hero h1{font-size:clamp(54px,5.92vw,114px);color:#eaf1e4;letter-spacing:.045em}
-[data-page=civifront] .hero-art{object-position:90% 50%}
+[data-page=civifront] .hero-art{object-position:98% 50%}
 [data-page=civifront] .hero::after{background:linear-gradient(90deg,#071212ed,#0d1b19c9 32%,#0d1b1950 55%,transparent 78%),linear-gradient(0deg,#061210a8,transparent 57%,transparent 80%,#09101466)}
+[data-page=wings] .hero-art[src$="airliner.png"]{object-position:76% 50%}
 [data-page=wings] .hero h1{font-size:clamp(52px,5.55vw,106px);line-height:1.02;transform:skewX(-8deg);margin-left:.1em;letter-spacing:.02em}
 [data-page=wings] .hero h1 i{font-style:normal;color:var(--accent)}
 [data-page=wings] .hero::after{background:linear-gradient(90deg,#070e1bea,#0a1427b8 32%,transparent 78%),linear-gradient(0deg,#050c18aa,transparent 46%,transparent 78%,#07101f66)}
@@ -197,6 +198,7 @@ input[type=checkbox]::before{content:"";position:absolute;top:4px;left:4px;width
 input:checked[type=checkbox]{background:var(--link);border-color:var(--link)}
 input:checked[type=checkbox]::before{background:var(--field);left:22px}
 .action-group{display:flex;align-items:center;gap:12px}
+.pref .action-group{flex-wrap:wrap;justify-content:flex-end}
 .about{margin-top:24px;color:var(--dim);font-size:.92em;display:flex;gap:9px;align-items:center}
 .empty{margin:clamp(42px,12vh,135px) auto 0;display:flex;flex-direction:column;align-items:center;text-align:center;max-width:425px}
 .empty>.icon{height:64px;width:64px;color:var(--dim);stroke-width:1.2;margin-bottom:23px}

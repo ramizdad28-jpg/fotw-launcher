@@ -4,7 +4,7 @@
 
 use crate::install;
 use anyhow::{anyhow, ensure, Result};
-use fotw_core::{check_rel_path, hash_file, is_user_data, FileEntry, Installed};
+use fotw_core::{check_rel_path, is_user_data, FileEntry, Installed, Progress};
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::path::Path;
@@ -88,7 +88,11 @@ fn check_links(file: &File) -> Result<()> {
 
 // Keep the incomplete template private. All lengths, paths, link counts and
 // file types must match before the first byte is hashed. No directory walk.
-async fn measure(root: &Path, index: &mut Installed) -> Result<Vec<File>> {
+async fn measure(
+    root: &Path,
+    index: &mut Installed,
+    report: &mut (impl FnMut(&Progress) + Send),
+) -> Result<(Vec<File>, install::Verification)> {
     let (path, files) = (root.to_owned(), index.clone());
     let leases = tokio::task::spawn_blocking(move || -> Result<_> {
         ensure!(
@@ -103,20 +107,27 @@ async fn measure(root: &Path, index: &mut Installed) -> Result<Vec<File>> {
     })
     .await
     .map_err(|_| anyhow!(READ))??;
+    let mut verification = install::Verification::start(index, true, report)?;
     for file in index.files.values_mut() {
-        file.sha256 = hash_file(&root.join(&file.path), &mut |_| {})
-            .await
-            .map_err(|_| anyhow!(READ))?;
+        file.sha256 = verification.digest(&root.join(&file.path), report).await?;
     }
-    Ok(leases)
+    Ok((leases, verification))
 }
 
 /// The caller stores this result only in Preview's private settings. On every
 /// later use verify_recovered and launch_recovered re-check the full pin.
 pub async fn index(root: &Path) -> Result<Installed> {
+    index_progress(root, &mut |_| {}).await
+}
+
+pub async fn index_progress(
+    root: &Path,
+    report: &mut (impl FnMut(&Progress) + Send),
+) -> Result<Installed> {
     let mut index = template(INVENTORY)?;
-    let _leases = measure(root, &mut index).await?;
+    let (_leases, verification) = measure(root, &mut index, report).await?;
     install::require_pin(&index)?;
+    verification.finish(report)?;
     Ok(index)
 }
 
@@ -184,12 +195,19 @@ mod tests {
         fs::write(&save, b"private").unwrap();
         fs::write(root.join("unrelated.dat"), b"unrelated").unwrap();
         let mut t = template(MINI).unwrap();
-        assert!(measure(&root, &mut t).await.is_err());
+        assert!(measure(&root, &mut t, &mut |_| {}).await.is_err());
         fs::write(&data, b"bad").unwrap();
-        assert!(measure(&root, &mut t).await.is_err());
+        assert!(measure(&root, &mut t, &mut |_| {}).await.is_err());
         assert!(t.files.values().all(|f| f.sha256.is_empty()));
         fs::write(&data, b"content").unwrap();
-        drop(measure(&root, &mut t).await.unwrap());
+        let mut events = Vec::new();
+        let (leases, verification) = measure(&root, &mut t, &mut |p| events.push(p.clone()))
+            .await
+            .unwrap();
+        assert_eq!(events[0].done, 0);
+        // Until the full pin matches, reporting a successful finish is forbidden.
+        assert!(events.iter().all(|p| p.total == 11 && p.done < p.total && p.file == "Проверка файлов"));
+        drop((leases, verification));
         assert_eq!(t.files.len(), 2);
         assert_eq!(
             t.files[EXE].sha256,
@@ -219,7 +237,7 @@ mod tests {
         fs::write(&save, b"private").unwrap();
         fs::hard_link(&save, root.join("Content").join("Test.pak")).unwrap();
         let mut t = template(MINI).unwrap();
-        let err = measure(root, &mut t).await.unwrap_err();
+        let err = measure(root, &mut t, &mut |_| {}).await.unwrap_err();
         assert_eq!(err.to_string(), SHARED);
         assert!(t.files.values().all(|f| f.sha256.is_empty()));
         assert_eq!(fs::read(save).unwrap(), b"private");

@@ -162,8 +162,9 @@ module.exports = async function controls({session,nav,trace,shot,phase}) {
   assert(await browse.isEnabled());
   assert(await browse.evaluate(b => typeof b.onclick === 'function' &&
     typeof window.__TAURI__?.dialog?.open === 'function'), 'Missing Tauri directory dialog bridge');
+  await require('./picker.cjs')(session);
   await escapeDialog(page);
-  trace('folder browse control is wired to an available dialog API; native picker not opened');
+  trace('native picker opened and cancelled; form, library and linked installation unchanged');
 
   step('install without a key');
   await install(session,shot,trace,step);

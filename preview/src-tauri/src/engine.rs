@@ -1,6 +1,6 @@
 use crate::{
     catalog::{self, Game},
-    download, install, recover, saves,
+    download, install, recover, resume, saves,
     storage::{Binding, Settings, Slot, Store},
     vault,
 };
@@ -33,6 +33,7 @@ pub enum Action {
     Check { key: Option<String> },
     Transfer { digest: String },
     ForgetKey,
+    Unlink,
 }
 
 #[derive(Deserialize)]
@@ -126,6 +127,7 @@ fn pack_view(game: &Game, s: &Settings) -> Value {
     out["key_required"] = p.requires_key.into();
     out["has_key"] = slot.key.is_some().into();
     out["pending"] = json!(slot.pending);
+    out["prepared"] = slot.prepared.is_some().into();
     if let Some(e) = slot.available.as_ref() {
         if let Ok(m) = p.trusted(e) {
             out["version"] = json!(m.version);
@@ -224,7 +226,7 @@ impl Studio {
         &self,
         id: &str,
         action: Action,
-        progress: impl FnMut(&Progress) + Send,
+        mut progress: impl FnMut(&Progress) + Send,
         exited: impl FnOnce(String, i32) + Send + 'static,
     ) -> Result<Value> {
         let _guard = self.gate.try_lock().map_err(|_| anyhow!(BUSY))?;
@@ -265,29 +267,41 @@ impl Studio {
                         Ok(match known {
                             Some(b) if b.anchor.is_some() => {
                                 // Never silently forget a verified link to Saved.
-                                verify_binding(game, b, true).await?;
+                                verify_binding(game, b, true, &mut progress).await?;
                                 b.clone()
                             }
-                            _ => inspect_folder(game, &slot, path).await?,
+                            _ => inspect_folder(game, &slot, path, &mut progress).await?,
                         })
                     })
                     .await?;
                 self.store.change(|s| s.edit(id).activate(binding))?;
             }
             Action::Validate => {
-                verify_binding(game, active()?, false).await?;
+                verify_binding(game, active()?, false, &mut progress).await?;
             }
             Action::Deep => {
-                verify_binding(game, active()?, true).await?;
+                self.cancellable(verify_binding(game, active()?, true, &mut progress)).await?;
             }
             Action::Play => {
                 let current = active()?;
                 let trusted = current.trusted(p)?;
                 current.check_anchor(id).await?;
-                let mut child = if let Some(index) = &current.recovered {
-                    install::launch_recovered(&current.root, id, index).await?
-                } else {
-                    install::launch(&current.root, id, trusted.as_ref()).await?
+                // Cancelling after CreateProcess must never lose the owned child handle.
+                self.stop.store(false, Ordering::Release);
+                let mut child = tokio::select! {
+                    biased;
+                    _ = async {
+                        while !self.stop.load(Ordering::Acquire) {
+                            tokio::time::sleep(Duration::from_millis(75)).await;
+                        }
+                    } => bail!("Проверка отменена."),
+                    launched = async {
+                        if let Some(index) = &current.recovered {
+                            install::launch_recovered_progress(&current.root, id, index, &mut progress).await
+                        } else {
+                            install::launch_progress(&current.root, id, trusted.as_ref(), &mut progress).await
+                        }
+                    } => launched?,
                 };
                 let id = id.to_owned();
                 let running = self.running.clone();
@@ -312,7 +326,7 @@ impl Studio {
                 let prior = slot
                     .previous
                     .ok_or_else(|| anyhow!("Нет предыдущей установки."))?;
-                self.cancellable(verify_binding(game, &prior, true)).await?;
+                self.cancellable(verify_binding(game, &prior, true, &mut progress)).await?;
                 self.store.change(|s| s.edit(id).activate(prior))?;
             }
             Action::Check { key } => {
@@ -330,9 +344,19 @@ impl Studio {
                         target.key = Some(sealed)
                     }
                     if target.pending.as_ref() != Some(&digest) {
-                        target.pending = None
+                        target.pending = None;
+                        target.prepared = None;
                     }
                     target.available = Some(verified);
+                })?;
+            }
+            Action::Unlink => {
+                active()?;
+                self.store.change(|s| {
+                    let target = s.edit(id);
+                    target.previous = target.active.take();
+                    target.pending = None;
+                    target.prepared = None;
                 })?;
             }
             Action::ForgetKey => {
@@ -354,26 +378,64 @@ impl Studio {
                         catalog::monotonic(prev, proof, p)?
                     }
                 }
-                let client = access(game, &slot, None, settings.direct)?;
                 let existing = slot.active.as_ref().map(|old| old.root.as_path());
                 let old_anchor = match &slot.active {
                     Some(old) => old.check_anchor(id).await?,
                     None => None,
                 };
-                self.store.change(|s| s.edit(id).pending = Some(digest))?;
-                let destination = download::stage(
-                    &settings.library,
-                    id,
-                    existing,
-                    &client,
-                    &m,
-                    self.stop.clone(),
-                    progress,
-                )
-                .await?;
-                let Some(root) = destination else {
-                    return Ok(json!({"paused":true,"view":self.view()}));
+                let planned = resume::destination(slot.prepared.as_deref(), id, &digest, &settings.library, existing);
+                let prepared = match planned {
+                    Some(path) if path.try_exists().map_err(|_| anyhow!("Подключите диск с загруженной версией и повторите попытку."))? => Some(path),
+                    _ => None,
                 };
+                let root = if let Some(path) = prepared {
+                    // A final settings write may have failed, or Windows closed
+                    // after the rename. Never trust a prepared tree by name.
+                    self.stop.store(false, Ordering::Release);
+                    let verified = self.cancellable(install::verify_progress(&path, id, Some(&m), true, &mut progress)).await;
+                    if let Err(e) = verified {
+                        if self.stop.load(Ordering::Acquire) {
+                            return Ok(json!({"paused":true,"view":self.view()}));
+                        }
+                        self.store.change(|s| s.edit(id).prepared = None)?;
+                        bail!("{e} Повторите загрузку для новой проверки. Активная установка не изменена.");
+                    }
+                    path
+                } else {
+                    let client = access(game, &slot, None, settings.direct)?;
+                    self.store.change(|s| {
+                        let target = s.edit(id);
+                        target.pending = Some(digest.clone());
+                        target.prepared = None;
+                    })?;
+                    let destination = download::stage_with_target(
+                        &settings.library,
+                        id,
+                        existing,
+                        &client,
+                        &m,
+                        self.stop.clone(),
+                        &mut progress,
+                        |target| {
+                            let sealed = resume::seal(id, &digest, &settings.library, existing, target)?;
+                            self.store.change(|s| s.edit(id).prepared = Some(sealed))
+                        },
+                    )
+                    .await?;
+                    let Some(root) = destination else {
+                        return Ok(json!({"paused":true,"view":self.view()}));
+                    };
+                    root
+                };
+                if self.stop.load(Ordering::Acquire) {
+                    return Ok(json!({"paused":true,"view":self.view()}));
+                }
+                progress(&Progress {
+                    file: "Завершение установки".to_owned(),
+                    done: m.total_size(),
+                    total: m.total_size(),
+                    ..Default::default()
+                });
                 install::verify(&root, id, Some(&m), false).await?;
                 let mut candidate = Binding {
                     root,
@@ -408,7 +470,7 @@ impl Studio {
     }
 }
 
-async fn inspect_folder(game: &Game, slot: &Slot, path: PathBuf) -> Result<Binding> {
+async fn inspect_folder(game: &Game, slot: &Slot, path: PathBuf, progress: &mut (impl FnMut(&Progress) + Send)) -> Result<Binding> {
     let id = game.id.as_str();
     let p = game.package()?;
     // Reading the signed release's known file set is sufficient to recover a
@@ -422,14 +484,14 @@ async fn inspect_folder(game: &Game, slot: &Slot, path: PathBuf) -> Result<Bindi
         false
     };
     let local = if unindexed {
-        match recover::index(&path).await {
+        match recover::index_progress(&path, progress).await {
             Ok(index) => install::verify_recovered(&path, id, &index, false)
                 .await
                 .map(|i| (i, Some(index))),
             Err(e) => Err(e),
         }
     } else {
-        install::verify(&path, id, None, true)
+        install::verify_progress(&path, id, None, true, progress)
             .await
             .map(|index| (index, None))
     };
@@ -451,7 +513,7 @@ async fn inspect_folder(game: &Game, slot: &Slot, path: PathBuf) -> Result<Bindi
             };
             let m = p.trusted(proof)?;
             (
-                install::verify(&path, id, Some(&m), true).await?,
+                install::verify_progress(&path, id, Some(&m), true, progress).await?,
                 None,
                 Some(proof.clone()),
             )
@@ -468,12 +530,12 @@ async fn inspect_folder(game: &Game, slot: &Slot, path: PathBuf) -> Result<Bindi
     Ok(b)
 }
 
-async fn verify_binding(game: &Game, b: &Binding, deep: bool) -> Result<()> {
+async fn verify_binding(game: &Game, b: &Binding, deep: bool, progress: &mut (impl FnMut(&Progress) + Send)) -> Result<()> {
     let trusted = b.trusted(game.package()?)?;
     let inst = if let Some(index) = &b.recovered {
-        install::verify_recovered(&b.root, &game.id, index, deep).await?
+        install::verify_recovered_progress(&b.root, &game.id, index, deep, progress).await?
     } else {
-        install::verify(&b.root, &game.id, trusted.as_ref(), deep).await?
+        install::verify_progress(&b.root, &game.id, trusted.as_ref(), deep, progress).await?
     };
     ensure!(inst.version.as_ref() == Some(&b.version), BAD);
     b.check_anchor(&game.id).await?;

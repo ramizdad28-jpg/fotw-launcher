@@ -80,6 +80,8 @@ pub struct Slot {
     pub available: Option<Envelope>,
     pub key: Option<String>,
     pub pending: Option<String>,
+    /// Windows-sealed locator for a transfer interrupted just before activation.
+    pub prepared: Option<String>,
 }
 impl Slot {
     pub fn activate(&mut self, b: Binding) {
@@ -88,6 +90,7 @@ impl Slot {
         }
         self.active = Some(b);
         self.pending = None;
+        self.prepared = None;
     }
 }
 

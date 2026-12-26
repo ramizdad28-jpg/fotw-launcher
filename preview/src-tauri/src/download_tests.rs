@@ -334,7 +334,10 @@ async fn low_space_preflight_does_not_download_or_touch_previous_build() -> Resu
         manifest: &m,
         stop: flag(),
     };
-    let failure = transfer.run(|_| {}, |_| Ok(1)).await.unwrap_err();
+    let failure = transfer
+        .run(|_| {}, |_| Ok(1), |_| Ok(()))
+        .await
+        .unwrap_err();
     assert!(failure.to_string().contains(NO_SPACE));
     assert!(server.hits().is_empty());
     assert!(!setup.pending().join(EXE).exists());
@@ -394,7 +397,10 @@ async fn rejects_saved_windows_devices_unexpected_dll_and_hard_link() -> Result<
         manifest: &m,
         stop: flag(),
     };
-    let _ = transfer.run(|_| {}, |_| Ok(1)).await.unwrap_err();
+    let _ = transfer
+        .run(|_| {}, |_| Ok(1), |_| Ok(()))
+        .await
+        .unwrap_err();
     let stage = setup.pending();
     let extra = stage.join("unexpected.dll");
     fs::write(&extra, b"fixture")?;
@@ -508,7 +514,7 @@ async fn final_scan_detects_same_size_corruption_after_transfer() -> Result<()> 
     let setup = Fixture::new()?;
     let server = Server::start(vec![Reply::Full(UPDATE.to_vec())])?;
     let mut simulated_corruption = false;
-    let failure = stage(
+    let failure = stage_with_target(
         &setup.library,
         "fotw",
         Some(&setup.old),
@@ -521,10 +527,87 @@ async fn final_scan_detects_same_size_corruption_after_transfer() -> Result<()> 
                 simulated_corruption = true;
             }
         },
+        |_| panic!("unverified content must not be journaled"),
     )
     .await
     .unwrap_err();
     assert!(simulated_corruption);
     assert_eq!(failure.to_string(), BAD_HASH);
+    setup.intact()
+}
+
+#[tokio::test]
+async fn unindexed_installation_reuses_only_verified_bytes() -> Result<()> {
+    let setup = Fixture::new()?;
+    fs::remove_file(setup.old.join(".fotw/installed.json"))?;
+    fs::remove_dir(setup.old.join(".fotw"))?;
+    // The EXE has the expected size but different bytes. The shared asset is
+    // identical, so only the EXE may be fetched.
+    let different = vec![b'x'; UPDATE.len()];
+    fs::write(setup.old.join(EXE), &different)?;
+    let server = Server::start(vec![Reply::Full(UPDATE.to_vec())])?;
+    let candidate = setup.attempt(&server.client).await?.unwrap();
+    let hits = server.hits();
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].contains(entry(EXE, UPDATE).sha256.as_str()));
+    assert_eq!(fs::read(candidate.join(EXE))?, UPDATE);
+    assert_eq!(fs::read(candidate.join(SHARED))?, COMMON);
+    assert!(!candidate.join(SAVE).exists());
+    assert!(!setup.old.join(".fotw").exists());
+    assert_eq!(fs::read(setup.old.join(EXE))?, different);
+    assert_eq!(fs::read(setup.old.join(SAVE))?, b"saved-fixture");
+    Ok(())
+}
+
+#[tokio::test]
+async fn journal_failure_keeps_verified_transfer_resumable_without_new_requests() -> Result<()> {
+    let setup = Fixture::new()?;
+    let server = Server::start(vec![Reply::Full(UPDATE.to_vec())])?;
+    let failure = stage_with_target(
+        &setup.library,
+        "fotw",
+        Some(&setup.old),
+        &server.client,
+        &manifest(),
+        flag(),
+        |_| {},
+        |target| {
+            assert!(target.ends_with("game"));
+            assert!(!target.exists());
+            assert_eq!(fs::read(setup.pending().join(EXE))?, UPDATE);
+            anyhow::bail!("simulated journal failure")
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(failure.to_string(), "simulated journal failure");
+    assert_eq!(server.hits().len(), 1);
+    setup.intact()?;
+    let pending = setup.pending();
+    assert_eq!(fs::read(pending.join(SHARED))?, COMMON);
+
+    let mut recorded = None;
+    let candidate = stage_with_target(
+        &setup.library,
+        "fotw",
+        Some(&setup.old),
+        &server.client,
+        &manifest(),
+        flag(),
+        |_| {},
+        |target| {
+            assert!(target.parent().unwrap().is_dir());
+            assert!(!target.exists());
+            assert!(pending.is_dir());
+            recorded = Some(target.to_path_buf());
+            Ok(())
+        },
+    )
+    .await?
+    .unwrap();
+    assert_eq!(recorded.as_ref(), Some(&candidate));
+    assert!(!pending.exists());
+    assert_eq!(fs::read(candidate.join(EXE))?, UPDATE);
+    assert_eq!(server.hits().len(), 1);
     setup.intact()
 }

@@ -107,6 +107,10 @@ function mainAction(g) {
     validate:'Проверяем…',play:'Запускаем…',deep:'Проверяем…',rollback:'Проверяем…',link:'Проверяем…'
   };
   const locked = !transferring && operation?.id === g.id && labels[operation.op];
+  if (locked && ['play','deep'].includes(operation.op)) {
+    return `<button id="primary" class="main-button" disabled>${icon('shield')}<span id="verify-percent">Проверяем…</span></button>
+      <button class="ghost" data-act="cancel-check">${icon('close')}Отмена</button>`;
+  }
   const [action, glyph, label] = transferring ? ['downloads','down','К загрузке']
     : running ? ['running','play','Игра запущена']
     : failed ? ['link','folder','Указать папку']
@@ -213,6 +217,7 @@ function render(reset = false) {
   stage.setAttribute('aria-label',label);
   stage.innerHTML = g ? gamePage(g) : page === 'settings' ? settingsPage() : downloadsPage();
   if (page === 'downloads') paintProgress();
+  paintVerification();
   stage.scrollTop = reset ? 0 : previous;
   if (!reset && before?.id && !before.isConnected) $(before.id)?.focus({preventScroll:true});
 }
@@ -240,7 +245,8 @@ function settingsPage() {
         <div><span class="label">${escapeText(g.title)}</span>
           <p class="readable">${escapeText(g.installed?.[0] || 'Подключите установленную игру без повторной загрузки.')}</p>
         </div><div class="action-group">
-          ${g.previous?`<button class="link" data-act="rollback" data-id="${g.id}">Прежняя версия</button>`:''}
+          ${g.previous?`<button class="link" data-act="rollback" data-id="${g.id}">${g.installed?'Прежняя версия':'Вернуть папку'}</button>`:''}
+          ${g.installed?`<button class="link" data-act="unlink" data-id="${g.id}">Отключить</button>`:''}
           <button class="secondary" data-act="link" data-id="${g.id}">${icon('folder')}Указать папку</button>
         </div>
       </div>
@@ -280,7 +286,7 @@ function downloadsPage() {
   const resume = g.pending || task.canResume;
   const refresh = resume && (failed || task.phase === 'paused') ?
     `<button class="link" data-id="${g.id}" data-act="check">Проверить версию</button>` : '';
-  const tools = busy ?
+  const tools = task.finalizing && busy ? '<span class="muted">Завершаем установку…</span>' : busy ?
     `<button class="secondary" id="pause" data-act="pause" ${disabled(task.pausing)}>${icon('pause')}${task.pausing?'Останавливаем…':'Пауза'}</button>` :
     checking ? '' : result ?
       `<button class="secondary" data-nav="${g.id}">Открыть игру${icon('arrow')}</button>` :
@@ -321,14 +327,33 @@ function paintProgress() {
   $('percent').textContent = task.phase==='check'?'Проверка…':percent;
   $('amount').textContent = `${bytes(n)} из ${bytes(total)}`;
   $('speed').textContent = task.phase === 'download' ? `${bytes(p.speed)} / с` : '—';
+  if (task.phase === 'paused' && !task.progress) {
+    $('percent').textContent = 'Пауза';
+    $('amount').textContent = 'Прогресс уточнится при продолжении';
+    $('meter').parentElement.removeAttribute('aria-valuenow');
+  }
   const file = done ? 'Установка проверена' : p.file || '';
   $('file-name').textContent = file;
   $('file-name').title = file;
   if (task.phase === 'download') {
-    $('phase').textContent = p.retry || (/^(Проверка|Копирование)/.test(file) ? file.split(' ').slice(0,2).join(' ') :
+    $('phase').textContent = task.finalizing ? 'Подключаем проверенную версию' : p.retry || (/^(Проверка|Копирование)/.test(file) ? file.split(' ').slice(0,2).join(' ') :
       p.count ? `Загрузка · файл ${p.index} из ${p.count}` : 'Подготовка загрузки…');
     $('task-error').textContent = p.retry || '';
   }
+}
+
+function paintVerification() {
+  const p = operation?.progress;
+  if (!p || !p.total) return;
+  const fraction = Math.min(1,Math.max(0,p.done/p.total));
+  const digits = Math.floor(fraction*100) + ' %';
+  const detail = `Проверка файлов · ${digits} · ${bytes(p.done)} из ${bytes(p.total)}`;
+  if ($('link-hint') && operation.op === 'link') $('link-hint').textContent = detail;
+  if ($('verify-percent') && operation.id === page) {
+    $('verify-percent').textContent = 'Проверка ' + digits;
+    $('primary').title = detail;
+  }
+  if ($('confirm')?.disabled && operation.op === 'rollback') $('confirm').textContent = 'Проверка ' + digits;
 }
 
 function openModal(title, content, wide = false) {
@@ -435,6 +460,7 @@ function editFolder(g) {
       go(g.id);
       toast('Установка проверена. Игра готова к запуску.');
     } catch (e) {
+      if (!form.isConnected) return;
       error.textContent = String(e);
       proof.hidden = !/подтверждены|индекс|Размер файла|файлов игры|контрольная сумма/i.test(String(e));
       button.disabled = false;
@@ -479,6 +505,7 @@ async function verify(g,deep = false) {
     delete byId[g.id];
     if (deep) toast('Проверка завершена. Все файлы совпадают.');
   } catch (e) {
+    if (String(e) === 'Проверка отменена.') {toast(String(e));return;}
     byId[g.id] = String(e);
     if (page !== g.id) toast(String(e));
   }
@@ -491,6 +518,7 @@ async function play(g) {
     await run(g.id,{op:'play'});
     delete byId[g.id];
   } catch (e) {
+    if (String(e) === 'Проверка отменена.') {toast(String(e));return;}
     byId[g.id] = String(e);
   }
   render();
@@ -626,7 +654,7 @@ function offer(g) {
 
 async function transfer(g) {
   if (operation) {toast('Сейчас выполняется другая операция.');return;}
-  if (!navigator.onLine || !g.digest || g.key_required && !g.has_key) {await check(g);return;}
+  if (!g.digest || !g.prepared && (!navigator.onLine || g.key_required && !g.has_key)) {await check(g);return;}
   task = {id:g.id,phase:'download',text:'Подготовка загрузки…',canResume:true};
   go('downloads');
   try {
@@ -662,6 +690,23 @@ async function act(button) {
     case 'forget':
       confirmAction('Забыть ключ?', 'Из Preview будет удалён только ключ загрузки. Установленная игра останется доступна.', 'Забыть ключ',
         async () => run(g.id,{op:'forget_key'}));
+      break;
+    case 'cancel-check':
+      if (operation?.id === g.id && ['play','deep'].includes(operation.op)) {
+        button.disabled = true;
+        await invoke('pause');
+      }
+      break;
+    case 'unlink':
+      confirmAction('Отключить папку в Preview?',
+        `Путь ${g.installed[0]} останется на диске вместе с игрой и сохранениями. Preview перестанет использовать его. Снова подключить игру можно через «Указать папку».`, 'Отключить',
+        async () => {
+          await run(g.id,{op:'unlink'});
+          delete byId[g.id];
+          if (task?.id === g.id) task = null;
+          go(g.id);
+          toast('Папка отключена. Файлы остались на месте.');
+        });
       break;
     case 'rollback':
       confirmAction('Вернуться к предыдущей версии?',
@@ -751,9 +796,18 @@ async function boot() {
   $('min-window').onclick = () => win.minimize();
   $('size-window').onclick = () => win.toggleMaximize();
   $('close-window').onclick = () => win.close();
+  await tauri.event.listen('verification',({payload}) => {
+    if (!operation || operation.id !== payload.id) return;
+    operation.progress = payload.progress;
+    paintVerification();
+  });
   await tauri.event.listen('transfer',({payload}) => {
-    if (task?.id !== payload.id) return;
+    if (task?.id !== payload.id || task.phase !== 'download') return;
     task.progress = payload.progress;
+    if (payload.progress.file === 'Завершение установки' && !task.finalizing) {
+      task.finalizing = true;
+      if (page === 'downloads') render();
+    }
     paintProgress();
   });
   await tauri.event.listen('game-exit',async ({payload}) => {

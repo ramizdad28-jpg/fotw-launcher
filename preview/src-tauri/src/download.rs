@@ -351,6 +351,7 @@ impl Transfer<'_> {
         &self,
         mut report: impl FnMut(&Progress) + Send,
         available: impl FnOnce(&Path) -> io::Result<u64> + Send,
+        before_rename: impl FnOnce(&Path) -> Result<()> + Send,
     ) -> Result<Option<PathBuf>> {
         let m = self.manifest;
         m.validate().map_err(|_| anyhow!(BAD_PACKAGE))?;
@@ -417,8 +418,14 @@ impl Transfer<'_> {
                 return Ok(None);
             }
             copy.index += 1;
-            if let (Some(old), Some(index)) = (&active, &prior) {
-                if index.files.get(&file.path) == Some(&file) {
+            // A manually recovered installation can have no on-disk index.
+            // Treat the index only as an optimization. seed() independently
+            // checks the actual bytes against the signed destination entry.
+            if let Some(old) = &active {
+                if prior
+                    .as_ref()
+                    .is_none_or(|index| index.files.get(&file.path) == Some(&file))
+                {
                     copy.file = format!("Копирование {}", file.path);
                     report(&copy);
                     if seed(old, &root, &stage, &file).await? {
@@ -483,7 +490,17 @@ impl Transfer<'_> {
             .tempdir_in(root)?
             .keep();
         let target = slot.join("game");
-        fs::rename(&stage, &target)?;
+        // Persist the recovery path while the complete transfer still has
+        // its deterministic pending location. Keep this interval synchronous.
+        if let Err(error) = before_rename(&target).and_then(|_| {
+            fs::rename(&stage, &target)?;
+            Ok(())
+        }) {
+            // Only our newly allocated, empty slot can be removed. Never walk
+            // the candidate tree or delete a partial on a failed commit.
+            let _ = fs::remove_dir(&slot);
+            return Err(error);
+        }
         Ok(Some(target))
     }
 }
@@ -498,6 +515,34 @@ pub async fn stage(
     manifest: &Manifest,
     stop: Arc<AtomicBool>,
     report: impl FnMut(&Progress) + Send,
+) -> Result<Option<PathBuf>> {
+    stage_with_target(
+        library,
+        game_id,
+        existing,
+        client,
+        manifest,
+        stop,
+        report,
+        |_| Ok(()),
+    )
+    .await
+}
+
+/// Like stage(), with a synchronous pre-commit hook for the caller's journal.
+/// The hook receives the final, not-yet-created game path after all checks.
+/// An error keeps the resumable staging directory intact. A recorded target
+/// need not exist after a crash. Revalidate it before attempting activation.
+#[allow(clippy::too_many_arguments)]
+pub async fn stage_with_target(
+    library: &Path,
+    game_id: &str,
+    existing: Option<&Path>,
+    client: &Client,
+    manifest: &Manifest,
+    stop: Arc<AtomicBool>,
+    report: impl FnMut(&Progress) + Send,
+    before_rename: impl FnOnce(&Path) -> Result<()> + Send,
 ) -> Result<Option<PathBuf>> {
     if stop.load(Ordering::Acquire) {
         return Ok(None);
@@ -517,7 +562,7 @@ pub async fn stage(
     };
     tokio::select! {
         biased;
-        outcome = job.run(report, |dir| fs2::available_space(dir)) => {
+        outcome = job.run(report, |dir| fs2::available_space(dir), before_rename) => {
             outcome.map_err(|e| match e.downcast_ref::<io::Error>() {
                 Some(err) => disk_error(err),
                 None => e,

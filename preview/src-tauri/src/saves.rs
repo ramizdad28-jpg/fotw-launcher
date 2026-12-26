@@ -165,10 +165,18 @@ pub fn connect(
     let new = physical(new)?;
     ensure!(new_build(&new, game_id) && separate(&old, &new), TARGET);
     let (_old, _new) = (native::guard(&old)?, native::guard(&new)?);
-    ensure!(walk(&new, true)?.is_empty(), TARGET);
+    let present = walk(&new, true)?;
     let Some(anchor) = inspect(&old, game_id, previous, true)? else {
+        ensure!(present.is_empty(), TARGET);
         return Ok(None);
     };
+    // A previous attempt may have completed the junction but failed to save
+    // settings. Only accept that exact, direct connection to the same target.
+    if !present.is_empty() {
+        ensure!(present.len() == 1 && present[0] == new.join(PROJECT).join("Saved"), TARGET);
+        ensure!(inspect(&new, game_id, Some(&anchor), true)? == Some(anchor.clone()), TARGET);
+        return Ok(Some(anchor));
+    }
     ensure!(separate(&new, &anchor), TARGET);
     let _original = native::guard(&anchor)?;
     let project = new.join(PROJECT);
@@ -418,6 +426,9 @@ mod tests {
         let id = identity(&original).unwrap();
         let anchor = connect(&old, &new, "fotw", None).unwrap().unwrap();
         assert_eq!(anchor, original.canonicalize().unwrap());
+        // Retrying after a failed settings write must neither create a second
+        // link nor adopt a different save folder.
+        assert_eq!(connect(&old, &new, "fotw", None).unwrap(), Some(anchor.clone()));
         assert_eq!(identity(&anchor).unwrap(), id);
         assert!(verify(&new, "fotw", None).is_err());
         verify(&new, "fotw", Some(&anchor)).unwrap();

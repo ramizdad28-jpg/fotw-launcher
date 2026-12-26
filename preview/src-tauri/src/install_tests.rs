@@ -169,6 +169,58 @@ async fn rejects_changed_content_and_unlisted_code() {
     assert_eq!(fs::read(root.join(SAVE)).unwrap(), b"unchanged");
 }
 
+#[tokio::test]
+async fn validation_and_full_integrity_report_only_verified_byte_counts() {
+    let (_dir, root, manifest) = fixture(b"program", &[]);
+    for (deep, expected) in [(false, 14), (true, 21)] {
+        let mut events = Vec::new();
+        verify_progress(&root, "fotw", Some(&manifest), deep, &mut |p| events.push(p.clone()))
+            .await
+            .unwrap();
+        assert_eq!(events.first().unwrap().done, 0);
+        assert_eq!(events.last().unwrap().done, expected);
+        assert!(events.iter().all(|p| p.total == expected
+            && p.file == "Проверка файлов"
+            && p.retry.is_empty()));
+        assert!(events.windows(2).all(|pair| pair[0].done < pair[1].done));
+    }
+}
+
+#[test]
+fn verification_throttles_chunks_and_reserves_the_final_event() {
+    let (_dir, _root, manifest) = fixture(b"program", &[]);
+    let index = from_manifest(&manifest).unwrap();
+    let mut counts = Vec::new();
+    let mut report = |event: &Progress| counts.push(event.done);
+    let mut verification = Verification::start(&index, true, &mut report).unwrap();
+    // Set the clock explicitly instead of depending on disk speed or sleeping.
+    verification.last = Instant::now() + Duration::from_secs(60);
+    verification.advance(7, &mut report);
+    verification.last = Instant::now() - Duration::from_secs(1);
+    verification.advance(7, &mut report);
+    verification.last = Instant::now() - Duration::from_secs(1);
+    verification.advance(7, &mut report);
+    verification.finish(&mut report).unwrap();
+    assert_eq!(counts, [0, 14, 21]);
+}
+
+#[tokio::test]
+async fn launch_rechecks_same_size_pak_after_successful_validation() {
+    let (_dir, root, manifest) = fixture(b"program", &[]);
+    verify(&root, "fotw", Some(&manifest), true).await.unwrap();
+    fs::write(root.join(DATA), b"changed").unwrap();
+    // The lightweight startup check still validates only code and sizes.
+    verify(&root, "fotw", Some(&manifest), false).await.unwrap();
+    let mut events = Vec::new();
+    let error = launch_progress(&root, "fotw", Some(&manifest), &mut |p| events.push(p.clone()))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("Контрольная сумма"));
+    assert_eq!(events[0].done, 0);
+    assert!(events.iter().all(|p| p.done < p.total && p.total == 21));
+    assert_eq!(fs::read(root.join(SAVE)).unwrap(), b"unchanged");
+}
+
 #[test]
 fn windows_special_paths_are_not_launch_targets() {
     for name in [
@@ -218,13 +270,20 @@ async fn windows_offline_spawn_uses_verified_exe_args_and_working_directory() {
     let bytes = fs::read(tool).unwrap();
     let (_dir, root, manifest) = fixture(&bytes, &["/x", "/c:preview-ok", "marker.txt"]);
     put(&root, "marker.txt", b"preview-ok\r\n");
-    let checked = inspect(&root, "fotw", Some(&manifest), false)
+    let checked = inspect(&root, "fotw", Some(&manifest), false, &mut |_| {})
         .await
         .unwrap();
     assert!(fs::write(root.join(EXE), b"replaced").is_err());
     assert!(fs::write(root.join(DLL), b"replaced").is_err());
     drop(checked);
-    let mut child = launch(&root, "fotw", Some(&manifest)).await.unwrap();
+    let mut events = Vec::new();
+    let mut child = launch_progress(&root, "fotw", Some(&manifest), &mut |p| events.push(p.clone()))
+        .await
+        .unwrap();
     assert!(child.wait().unwrap().success());
+    assert_eq!(events.first().unwrap().done, 0);
+    let last = events.last().unwrap();
+    assert_eq!(last.total, bytes.len() as u64 + 14);
+    assert_eq!(last.done, last.total);
     assert_eq!(fs::read(root.join(SAVE)).unwrap(), b"unchanged");
 }

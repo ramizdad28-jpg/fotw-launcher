@@ -37,7 +37,7 @@ async fn perform(
     action: Action,
 ) -> Result<Value, String> {
     let area = match &action {
-        Action::Link { .. } => "Папка игры",
+        Action::Link { .. } | Action::Unlink => "Папка игры",
         Action::Deep | Action::Validate => "Проверка",
         Action::Check { .. } | Action::Transfer { .. } => "Загрузка",
         Action::Play => "Запуск",
@@ -45,11 +45,12 @@ async fn perform(
         Action::ForgetKey => "Ключ доступа",
     };
     let on_exit = app.clone();
+    let event = if matches!(action, Action::Transfer { .. }) { "transfer" } else { "verification" };
     st.perform(
         &id,
         action,
         |p| {
-            let _ = app.emit("transfer", json!({"id":id,"progress":p}));
+            let _ = app.emit(event, json!({"id":id,"progress":p}));
         },
         move |game, code| {
             if code != 0 {
@@ -64,7 +65,9 @@ async fn perform(
     .await
     .map_err(|error| {
         let message = error.to_string();
-        st.store.record(area, &message);
+        if message != "Проверка отменена." {
+            st.store.record(area, &message);
+        }
         message
     })
 }

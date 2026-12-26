@@ -4,13 +4,14 @@
 //! passing a manifest. Never deserialize a Manifest from WebView arguments here.
 
 use anyhow::{anyhow, bail, ensure, Result};
-use fotw_core::{check_rel_path, hash_file, is_user_data, Installed, Manifest, STATE_DIR};
+use fotw_core::{check_rel_path, hash_file, is_user_data, Installed, Manifest, Progress, STATE_DIR};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command};
+use std::time::{Duration, Instant};
 
 // Canonical index of the verified alpha 0.0.7 manifest. Pin the complete file
 // set, version, executable and arguments, not just the bootstrap executable.
@@ -394,11 +395,70 @@ impl From<Option<&Manifest>> for Source {
     }
 }
 
+// Shared by indexed verification and offline recovery. The WebView receives
+// only byte counts and a fixed label. Never expose a player's paths or names.
+#[derive(Debug)]
+pub(crate) struct Verification {
+    event: Progress,
+    last: Instant,
+}
+
+impl Verification {
+    pub(crate) fn start(
+        index: &Installed,
+        deep: bool,
+        report: &mut (impl FnMut(&Progress) + Send),
+    ) -> Result<Self> {
+        let total = index
+            .files
+            .values()
+            .filter(|f| deep || runtime(&f.path))
+            .try_fold(0u64, |sum, f| sum.checked_add(f.size))
+            .ok_or_else(|| anyhow!(UNVERIFIED))?;
+        let event = Progress {
+            total,
+            file: "Проверка файлов".to_owned(),
+            ..Progress::default()
+        };
+        report(&event);
+        Ok(Self {
+            event,
+            last: Instant::now(),
+        })
+    }
+
+    fn advance(&mut self, n: u64, report: &mut (impl FnMut(&Progress) + Send)) {
+        self.event.done = self.event.done.saturating_add(n);
+        // Reserve the last event for success after all trust checks.
+        if self.event.done < self.event.total && self.last.elapsed() >= Duration::from_millis(150) {
+            report(&self.event);
+            self.last = Instant::now();
+        }
+    }
+
+    pub(crate) async fn digest(
+        &mut self,
+        path: &Path,
+        report: &mut (impl FnMut(&Progress) + Send),
+    ) -> Result<String> {
+        hash_file(path, &mut |n| self.advance(n, report))
+            .await
+            .map_err(|_| anyhow!(DENIED))
+    }
+
+    pub(crate) fn finish(self, report: &mut (impl FnMut(&Progress) + Send)) -> Result<()> {
+        ensure!(self.event.done == self.event.total, UNVERIFIED);
+        report(&self.event);
+        Ok(())
+    }
+}
+
 async fn inspect(
     root: &Path,
     game_id: &str,
     source: impl Into<Source>,
     deep: bool,
+    report: &mut (impl FnMut(&Progress) + Send),
 ) -> Result<Checked> {
     // All filesystem walks run off the UI thread, including on slow disks.
     let (path, id, source) = (root.to_owned(), game_id.to_owned(), source.into());
@@ -417,23 +477,24 @@ async fn inspect(
     })
     .await
     .map_err(|_| anyhow!(DENIED))??;
+    let mut verification = Verification::start(&checked.index, deep, report)?;
     for entry in checked.index.files.values() {
         if deep || runtime(&entry.path) {
-            let hash = hash_file(&checked.root.join(&entry.path), &mut |_| {})
-                .await
-                .map_err(|_| anyhow!(DENIED))?;
+            let hash = verification.digest(&checked.root.join(&entry.path), report).await?;
             ensure!(
                 hash == entry.sha256,
                 "Контрольная сумма файла игры не совпала. Запуск отменён. Восстановите установку или выберите другую папку."
             );
         }
     }
-    tokio::task::spawn_blocking(move || {
+    let checked = tokio::task::spawn_blocking(move || -> Result<Checked> {
         reject_extra_code(&checked.root, &checked.index)?;
         Ok(checked)
     })
     .await
-    .map_err(|_| anyhow!(DENIED))?
+    .map_err(|_| anyhow!(DENIED))??;
+    verification.finish(report)?;
+    Ok(checked)
 }
 
 /// Validate paths, all sizes and the actual bytes of executable code.
@@ -444,7 +505,17 @@ pub async fn verify(
     trusted: Option<&Manifest>,
     deep: bool,
 ) -> Result<Installed> {
-    Ok(inspect(root, game_id, trusted, deep).await?.index)
+    verify_progress(root, game_id, trusted, deep, &mut |_| {}).await
+}
+
+pub async fn verify_progress(
+    root: &Path,
+    game_id: &str,
+    trusted: Option<&Manifest>,
+    deep: bool,
+    report: &mut (impl FnMut(&Progress) + Send),
+) -> Result<Installed> {
+    Ok(inspect(root, game_id, trusted, deep, report).await?.index)
 }
 
 pub async fn verify_recovered(
@@ -453,21 +524,47 @@ pub async fn verify_recovered(
     recovered: &Installed,
     deep: bool,
 ) -> Result<Installed> {
-    Ok(
-        inspect(root, game_id, Source::Recovered(recovered.clone()), deep)
-            .await?
-            .index,
-    )
+    verify_recovered_progress(root, game_id, recovered, deep, &mut |_| {}).await
+}
+
+pub async fn verify_recovered_progress(
+    root: &Path,
+    game_id: &str,
+    recovered: &Installed,
+    deep: bool,
+    report: &mut (impl FnMut(&Progress) + Send),
+) -> Result<Installed> {
+    let source = Source::Recovered(recovered.clone());
+    Ok(inspect(root, game_id, source, deep, report).await?.index)
 }
 
 pub async fn launch_recovered(root: &Path, game_id: &str, recovered: &Installed) -> Result<Child> {
-    spawn(inspect(root, game_id, Source::Recovered(recovered.clone()), false).await?)
+    launch_recovered_progress(root, game_id, recovered, &mut |_| {}).await
 }
 
-/// Always re-check the files immediately before spawning. No network, shell,
-/// caller-provided arguments, writes to the game folder, or save redirection.
+pub async fn launch_recovered_progress(
+    root: &Path,
+    game_id: &str,
+    recovered: &Installed,
+    report: &mut (impl FnMut(&Progress) + Send),
+) -> Result<Child> {
+    let source = Source::Recovered(recovered.clone());
+    spawn(inspect(root, game_id, source, true, report).await?)
+}
+
+/// Always verify the entire package before spawning, including data archives.
+/// No network, shell, caller arguments, game writes or save redirection.
 pub async fn launch(root: &Path, game_id: &str, trusted: Option<&Manifest>) -> Result<Child> {
-    spawn(inspect(root, game_id, trusted, false).await?)
+    launch_progress(root, game_id, trusted, &mut |_| {}).await
+}
+
+pub async fn launch_progress(
+    root: &Path,
+    game_id: &str,
+    trusted: Option<&Manifest>,
+    report: &mut (impl FnMut(&Progress) + Send),
+) -> Result<Child> {
+    spawn(inspect(root, game_id, trusted, true, report).await?)
 }
 
 fn spawn(checked: Checked) -> Result<Child> {
