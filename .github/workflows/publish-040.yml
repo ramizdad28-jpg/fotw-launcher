@@ -1,0 +1,334 @@
+name: Publish reviewed RAMVERIC Launcher 0.4.0
+on:
+  push:
+    branches: [release/ramveric-0.4.0]
+    paths: ['.github/workflows/publish-040.yml']
+permissions: {}
+env:
+  REVIEWED_SHA: 'ea1a161a8d3617605a44cba29478ec23fbd430efd8c2cc0de351043b0a1bdead'
+  REVIEWED_COMMIT: 'd76f63d8d5aceb92a3b857f3ee990d9d37b23e0b'
+  REVIEWED_RUN: '51983008100'
+  GH_REPO: ramizdad28-jpg/fotw-launcher
+jobs:
+  sign:
+    if: github.repository == 'ramizdad28-jpg/fotw-launcher' && github.actor == 'ramizdad28-jpg' && github.event.before == 'd76f63d8d5aceb92a3b857f3ee990d9d37b23e0b'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'f4218f7d1844a79ce01491f1f29b72aeaea316ba'
+          persist-credentials: false
+      - name: Require successful Windows qualification and exact candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/actions/runs/$REVIEWED_RUN" --jq '.conclusion+" "+.head_sha+" "+.path')" = "success $REVIEWED_COMMIT .github/workflows/studio-040.yml"
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v0.3.2
+          gh run download "$REVIEWED_RUN" --repo "$GH_REPO" --name studio-040-installer --dir client
+          echo "$REVIEWED_SHA  client/FOTW-Launcher-Setup.exe" | sha256sum --check
+          test "$(git hash-object tools/sign-launcher.cjs)" = 12fe86a1be04a613ea56d2e2c30074e25437c561
+          test "$(git hash-object launcher/src-tauri/launcher.pub)" = d901731499f5063e762f5a1f069a60fe7f91c8bf
+          printf '%s\n' '{"version":"0.4.0"}' > launcher/src-tauri/tauri.conf.json
+      - name: Sign only these bytes with the original v0.3.2 signer
+        env:
+          LAUNCHER_SIGNING_KEY: ${{ secrets.LAUNCHER_SIGNING_KEY }}
+        run: node tools/sign-launcher.cjs
+      - name: Prepare release files
+        run: |
+          set -eu
+          cd client
+          node -e "let f=require('node:fs'),r=require('./latest.json');r.notes='RAMVERIC Launcher. Укажите папку FOTW после установки.';f.writeFileSync('latest.json',JSON.stringify(r,null,2))"
+          sha256sum FOTW-Launcher-Setup.exe latest.json > SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: signed-studio-040
+          path: |
+            client/FOTW-Launcher-Setup.exe
+            client/latest.json
+            client/SHA256SUMS.txt
+          retention-days: 7
+          if-no-files-found: error
+  publish:
+    needs: sign
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'd76f63d8d5aceb92a3b857f3ee990d9d37b23e0b'
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: signed-studio-040
+          path: client
+      - name: Check both Ed25519 signatures and the exact v0.3.2 URL convention
+        run: |
+          set -eu
+          (cd client && sha256sum --check SHA256SUMS.txt)
+          node studio/verify-launcher.cjs client
+      - name: Verify the draft before switching the update feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v0.3.2
+          test "$(gh api "repos/$GH_REPO/git/matching-refs/tags/v0.4.0" --jq 'length')" = 0
+          gh release create v0.4.0 --repo "$GH_REPO" --draft --target "$REVIEWED_COMMIT" --title 'RAMVERIC Launcher 0.4.0' --notes-file studio/RELEASE.md client/FOTW-Launcher-Setup.exe client/latest.json client/SHA256SUMS.txt
+          draft=$(gh api "repos/$GH_REPO/releases" --jq '.[] | select(.draft and .tag_name=="v0.4.0") | .id')
+          [[ "$draft" =~ ^[0-9]+$ ]]
+          test "$(gh api "repos/$GH_REPO/releases/$draft" --jq .target_commitish)" = "$REVIEWED_COMMIT"
+          mkdir staged
+          for asset in FOTW-Launcher-Setup.exe latest.json SHA256SUMS.txt; do
+            id=$(gh api "repos/$GH_REPO/releases/$draft/assets" --jq ".[] | select(.name==\"$asset\") | .id")
+            [[ "$id" =~ ^[0-9]+$ ]]
+            gh api "repos/$GH_REPO/releases/assets/$id" -H 'Accept: application/octet-stream' > "staged/$asset"
+            cmp "client/$asset" "staged/$asset"
+          done
+          node studio/verify-launcher.cjs staged
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v0.3.2
+          gh api --method PATCH "repos/$GH_REPO/releases/$draft" -F draft=false -F prerelease=false -f make_latest=true --jq .html_url
+      - name: Read back the live public feed and installer
+        run: |
+          set -euo pipefail
+          mkdir served
+          for i in {1..10}; do
+            if curl -fsSL --retry 1 --max-time 25 "https://github.com/$GH_REPO/releases/latest/download/latest.json" -o served/latest.json && cmp client/latest.json served/latest.json; then break; fi
+            sleep 7
+          done
+          cmp client/latest.json served/latest.json
+          curl -fsSL --retry 4 "https://github.com/$GH_REPO/releases/download/v0.4.0/FOTW-Launcher-Setup.exe" -o served/FOTW-Launcher-Setup.exe
+          node studio/verify-launcher.cjs served
+  public-windows:
+    needs: publish
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'd76f63d8d5aceb92a3b857f3ee990d9d37b23e0b'
+          persist-credentials: false
+      - run: npm ci --prefix studio/qa --ignore-scripts --no-audit --no-fund
+      - name: Prepare non-administrator WebView2 session (disposable runner only)
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted runner required' }
+          $file = Join-Path $env:RUNNER_TEMP 'ci-medium.zip'
+          Invoke-WebRequest -Uri 'https://github.com/gerardog/gsudo/releases/download/v2.6.1/gsudo.portable.zip' -OutFile $file
+          if ((Get-FileHash $file -Algorithm SHA256).Hash -ne '21130bf178d7b9891207f00bff56f05b6b363ce9cec7b2d084e45fb12ee51f44') { throw 'Unexpected helper digest' }
+          $folder = Join-Path $env:RUNNER_TEMP 'ci-medium'
+          Expand-Archive -LiteralPath $file -DestinationPath $folder
+          $medium = (Get-ChildItem -LiteralPath $folder -Recurse -Filter 'gsudo.exe' | Where-Object FullName -Match 'x64' | Select-Object -First 1).FullName
+          if (!$medium) { Get-ChildItem $folder -Recurse | Select-Object FullName; throw 'Missing x64 helper' }
+          "RUN_MEDIUM=$medium" | Out-File -Append -Encoding utf8 -FilePath $env:GITHUB_ENV
+      - name: Public check in official 0.3.2 and 0.4.0 releases without player credentials
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path public-qa | Out-Null
+          $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          icacls "$pwd/public-qa" /grant "*${sid}:(OI)(CI)M" | Out-Null
+          @'
+          'use strict';
+          const assert = require('node:assert/strict');
+          const { spawn, spawnSync } = require('node:child_process');
+          const { createHash } = require('node:crypto');
+          const fs = require('node:fs/promises');
+          const net = require('node:net');
+          const path = require('node:path');
+          const { setTimeout: delay } = require('node:timers/promises');
+          const { chromium } = require('playwright-core');
+          assert.equal(process.platform, 'win32');
+          assert.equal(process.env.GITHUB_ACTIONS, 'true');
+          assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted');
+          const [out, which] = process.argv.slice(2);
+          const binary=path.join(process.env.LOCALAPPDATA, which==='old'?'Fallen of the Wild Launcher/fotw-launcher.exe':'RAMVERIC Launcher/ramveric-launcher.exe');
+          assert(path.isAbsolute(binary) && path.isAbsolute(out));
+          const older = which === "old";
+          const report = {tests:[],pageErrors:[],native:[],captures:[],blockedConnections:0,blockedNativeHttps:0};
+          let scratch,deny,webDeny,phase;
+          const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+          async function eventually(fn, label, timeout = 12000) {
+            const end = Date.now() + timeout;
+            let last;
+            do {
+              try {
+                const result = await fn();
+                if (result) return result;
+              } catch (e) {
+                last = e;
+              }
+              await delay(120);
+            } while (Date.now() < end);
+            throw new Error('Timed out waiting for ' + label + (last ? ' (' + last.message + ')' : ''));
+          }
+          
+          function listen(server) {
+            return new Promise((resolve, reject) => {
+              server.once('error', reject);
+              server.listen(0, '127.0.0.1', () => resolve(server.address().port));
+            });
+          }
+          
+          // The native HTTP(S) client and WebView2 use separate local rejecting
+          // proxies. An intercepted HTTPS tunnel from the native path must accompany
+          // the click. No upstream sockets are opened and no addresses are recorded.
+          function rejectionProxy(native) {
+            return net.createServer(socket => {
+              report.blockedConnections++;
+              socket.on('error', () => socket.destroy());
+              if (!native) return socket.destroy();
+              socket.setTimeout(1500, () => socket.destroy());
+              let prefix = '';
+              socket.on('data', chunk => {
+                prefix += chunk.subarray(0,8-prefix.length).toString('ascii');
+                if (prefix.length < 8) return;
+                if (prefix === 'CONNECT ') report.blockedNativeHttps++;
+                socket.destroy();
+              });
+            });
+          }
+          
+          async function start(factor) {
+            phase = 'WebView2 start ' + factor;
+            const holder = net.createServer();
+            const port = await listen(holder);
+            await new Promise(resolve => holder.close(resolve));
+            const remote = 'http://127.0.0.1:' + port;
+            const profile = await fs.mkdtemp(path.join(scratch, 'webview-'));
+            const sink = 'http://127.0.0.1:' + deny.address().port;
+            const webSink = 'http://127.0.0.1:' + webDeny.address().port;
+            const env = {};
+            // Never pass repository credentials or Actions runtime tokens to the app.
+            const allowed = /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|SYSTEMDRIVE|HOMEDRIVE|HOMEPATH|USERPROFILE|USERNAME|COMPUTERNAME|PROCESSOR_ARCHITECTURE|NUMBER_OF_PROCESSORS|PROGRAMFILES(?:\(X86\))?|PROGRAMW6432|PROGRAMDATA|PUBLIC|COMMONPROGRAMFILES(?:\(X86\))?|COMMONPROGRAMW6432|ALLUSERSPROFILE)$/i;
+            for (const [k, v] of Object.entries(process.env)) if (allowed.test(k)) env[k] = v;
+            Object.assign(env, {
+              APPDATA: path.join(scratch, 'roaming'),
+              LOCALAPPDATA: path.join(scratch, 'local'),
+              TEMP: scratch,
+              TMP: scratch,
+              HTTP_PROXY: sink, HTTPS_PROXY: sink, ALL_PROXY: sink,
+              NO_PROXY: '127.0.0.1,localhost,::1,tauri.localhost,ipc.localhost,github.com,release-assets.githubusercontent.com,objects.githubusercontent.com',
+              WEBVIEW2_USER_DATA_FOLDER: profile,
+              WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: [
+                '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=' + port,
+                '--proxy-server=' + webSink, '--proxy-bypass-list=localhost;127.0.0.1;tauri.localhost;ipc.localhost',
+                '--force-device-scale-factor=' + factor, '--disable-renderer-backgrounding',
+                '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows',
+                '--disable-gpu'
+              ].join(' ')
+            });
+            await Promise.all([env.APPDATA, env.LOCALAPPDATA].map(dir => fs.mkdir(dir, {recursive:true})));
+            const child = spawn(binary, [], { cwd: scratch, env, stdio: 'ignore' });
+            let spawnError;
+            child.once('error', e => { spawnError = e; });
+            const session = {child};
+            try {
+              await eventually(async () => {
+                if (spawnError || child.exitCode !== null) return true;
+                const r = await fetch(remote + '/json/version', {signal: AbortSignal.timeout(1000)});
+                return r.ok && (await r.json()).webSocketDebuggerUrl;
+              }, 'local CDP endpoint', 30000);
+              if (spawnError) throw spawnError;
+              assert.equal(child.exitCode, null, 'RAMVERIC Launcher exited before the WebView2 connection');
+              const browser = session.browser = await chromium.connectOverCDP(remote, {timeout: 20000, noDefaults: true});
+              session.page = await eventually(() =>
+                browser.contexts().flatMap(c => c.pages()).find(p => /^https?:\/\/tauri\.localhost(?:\/|$)/.test(p.url())),
+                'embedded tauri.localhost page', 20000);
+              const page = session.page;
+              page.setDefaultTimeout(7500);
+              page.on('pageerror', e => report.pageErrors.push(e.message.slice(0, 1000)));
+              await page.bringToFront().catch(() => {});
+              session.cdp = await page.context().newCDPSession(page);
+              await page.locator(older?'#upd-b':'body[data-page="fotw"]').waitFor({state:'attached', timeout:20000});
+              const metrics = await page.evaluate(() => ({
+                width: innerWidth, height: innerHeight, dpr: devicePixelRatio,
+                tauri: typeof window.__TAURI__?.core?.invoke === 'function'
+              }));
+              assert(metrics.tauri, 'Missing the native Tauri bridge');
+              const native = {requested:factor, ...metrics, engine:browser.version()};
+              report.native.push(native);
+              console.log('WEBVIEW', JSON.stringify(native));
+              assert.equal(await page.evaluate(()=>window.__TAURI__.app.getVersion()),older?'0.3.2':'0.4.0');
+              return session;
+            } catch (e) {
+              console.error('Could not open application view');
+              await teardown(session);
+              throw e;
+            }
+          }
+          
+          async function teardown({child, browser}) {
+            if (child.exitCode === null && !child.killed) child.kill();
+            if (browser) await browser.close().catch(() => {});
+          }
+          
+          
+          async function live() {
+            scratch=await fs.mkdtemp(path.join(process.env.RUNNER_TEMP,'rv-public-'));
+            deny=rejectionProxy(true);
+            webDeny=rejectionProxy(false);
+            let session;
+            try {
+              await Promise.all([listen(deny),listen(webDeny)]);
+              session=await start(1);
+              const {page,cdp}=session;
+              if(older) {
+                await page.locator('[data-p="set"]').click();
+                await page.locator('#s-lcheck').click();
+                await page.locator('#s-lv').filter({hasText:'Есть версия 0.4.0'}).waitFor({timeout:30000});
+                await page.locator('#upd.on #upd-b').waitFor();
+                assert(await page.locator('#upd-b').isEnabled());
+                console.log('OLD OFFER',await page.locator('#upd-t').innerText());
+              } else {
+                await page.locator('#nav-settings').click();
+                await page.locator('#launcher-check').click();
+                await page.locator('#launcher-status').filter({hasText:'Установлена последняя версия.'}).waitFor({timeout:30000});
+                console.log('NEW verified the signature on the live feed. No additional update.');
+              }
+              await page.evaluate(()=>document.fonts.ready);
+              await page.screenshot({path:path.join(out,which+'.png')});
+            } catch(e) {
+              if(session)await session.page.screenshot({path:path.join(out,which+'-issue.png')}).catch(()=>{});
+              throw e;
+            } finally {
+              if(session)await teardown(session);
+              deny.close();webDeny.close();
+            }
+          }
+          live().catch(e=>{console.error(e);process.exitCode=1;});
+          
+          '@ | Set-Content -LiteralPath 'studio/qa/live.cjs' -Encoding utf8
+          node --check studio/qa/live.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Smoke test syntax' }
+          function Install-ReviewedClient($version, $hash) {
+            $file = Join-Path $env:RUNNER_TEMP "setup-$version.exe"
+            Invoke-WebRequest -Uri "https://github.com/ramizdad28-jpg/fotw-launcher/releases/download/v$version/FOTW-Launcher-Setup.exe" -OutFile $file
+            if ((Get-FileHash $file).Hash -ne $hash) { throw "Unexpected installer $version" }
+            $p = Start-Process -FilePath $file -ArgumentList '/S' -Wait -WindowStyle Hidden -PassThru
+            if ($p.ExitCode) { throw 'NSIS installation failed' }
+          }
+          Install-ReviewedClient '0.3.2' '5522afa28642feb004e699f800100f49d102875d3c53fa50593a1f224de8b18d'
+          Install-ReviewedClient '0.4.0' $env:REVIEWED_SHA
+          $old = Join-Path $env:LOCALAPPDATA 'Fallen of the Wild Launcher/fotw-launcher.exe'
+          $new = Join-Path $env:LOCALAPPDATA 'RAMVERIC Launcher/ramveric-launcher.exe'
+          & $env:RUN_MEDIUM --integrity Medium --wait node "$pwd/studio/qa/live.cjs" "$pwd/public-qa" old
+          $first = $LASTEXITCODE
+          & $env:RUN_MEDIUM --integrity Medium --wait node "$pwd/studio/qa/live.cjs" "$pwd/public-qa" new
+          if ($LASTEXITCODE -ne 0 -or $first -ne 0) { throw 'Public Windows feed check failed' }
+      - name: Capture the offer and the current version
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: public-040-windows
+          path: public-qa/
+          if-no-files-found: warn
+          retention-days: 7
