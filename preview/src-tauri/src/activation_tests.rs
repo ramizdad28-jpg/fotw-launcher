@@ -34,7 +34,11 @@ fn version(folder: &Path, version: &str, body: &[u8]) -> Result<Manifest> {
         version: Some(m.version.clone()),
         exe: Some(m.exe.clone()),
         args: vec![],
-        files: m.files.iter().map(|f| (f.path.clone(), f.clone())).collect(),
+        files: m
+            .files
+            .iter()
+            .map(|f| (f.path.clone(), f.clone()))
+            .collect(),
     }
     .save(folder)?;
     Ok(m)
