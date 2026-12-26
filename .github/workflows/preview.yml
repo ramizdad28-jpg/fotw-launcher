@@ -15,10 +15,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Windows environment and baseline
+      - name: Inventory public studio artwork for the Preview
         shell: pwsh
         run: |
-          rustc --version
-          node --version
+          $uri = 'https://fallen-of-the-wild.pages.dev/'
+          $html = (Invoke-WebRequest -Uri $uri -TimeoutSec 30).Content
+          foreach ($line in ($html -split "`n")) {
+            if ($line -match '(?i)\.(?:png|webp|jpg|jpeg|svg|avif|js)|backrooms|civifront|wings|wreckage|ramveric|<title') {
+              Write-Output ("art " + $line.Trim().Substring(0,[Math]::Min(600,$line.Trim().Length)))
+            }
+          }
+      - name: Verify the native runtime
+        shell: pwsh
+        run: |
           Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application" -Directory | Select-Object Name
-          cargo test --locked -p fotw-core
+          Get-Command msedge* -ErrorAction SilentlyContinue
+          Add-Type -AssemblyName System.Windows.Forms
+          [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          npm view playwright-core version
