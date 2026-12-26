@@ -45,6 +45,18 @@ jobs:
       - name: Compile the isolated Tauri x64 executable
         working-directory: preview/src-tauri
         run: cargo build --release --locked --bin ramveric-preview
+      - name: Prepare non-administrator WebView2 session (disposable runner only)
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted runner required' }
+          $file = Join-Path $env:RUNNER_TEMP 'ci-medium.zip'
+          Invoke-WebRequest -Uri 'https://github.com/gerardog/gsudo/releases/download/v2.6.1/gsudo.portable.zip' -OutFile $file
+          if ((Get-FileHash $file -Algorithm SHA256).Hash -ne '21130bf178d7b9891207f00bff56f05b6b363ce9cec7b2d084e45fb12ee51f44') { throw 'Unexpected helper digest' }
+          $folder = Join-Path $env:RUNNER_TEMP 'ci-medium'
+          Expand-Archive -LiteralPath $file -DestinationPath $folder
+          $medium = (Get-ChildItem -LiteralPath $folder -Recurse -Filter 'gsudo.exe' | Where-Object FullName -Match 'x64' | Select-Object -First 1).FullName
+          if (!$medium) { Get-ChildItem $folder -Recurse | Select-Object FullName; throw 'Missing x64 helper' }
+          "RUN_MEDIUM=$medium" | Out-File -Append -Encoding utf8 -FilePath $env:GITHUB_ENV
       - name: Run the distributable on Windows, inspect WebView2 and capture real pages
         run: |
           New-Item -ItemType Directory -Path dist, evidence | Out-Null
@@ -54,7 +66,9 @@ jobs:
           $sha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           Set-Content -LiteralPath 'dist/SHA256SUMS.txt' -Value "$sha  RAMVERIC-Launcher-Preview.exe" -Encoding ascii
           Write-Host "Distributable SHA-256 $sha"
-          node preview/qa/windows.cjs $exe "$pwd/evidence"
+          $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          icacls "$pwd/evidence" /grant "*${sid}:(OI)(CI)M" | Out-Null
+          & $env:RUN_MEDIUM --integrity Medium --wait node "$pwd/preview/qa/windows.cjs" $exe "$pwd/evidence"
       - name: Offline launch and tampering in an isolated synthetic copy
         run: |
           $qa = Join-Path $env:RUNNER_TEMP 'rv-qa'
@@ -72,7 +86,9 @@ jobs:
           $testExe = "$qa/Preview-FIXTURE-ONLY.exe"
           Copy-Item -LiteralPath "$env:CARGO_TARGET_DIR/release/ramveric-preview.exe" -Destination $testExe
           if ((Get-FileHash $testExe).Hash -eq (Get-FileHash 'dist/RAMVERIC-Launcher-Preview.exe').Hash) { throw 'Fixture cannot be the original executable' }
-          node preview/qa/windows.cjs $testExe "$pwd/evidence" $stub
+          $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          icacls "$stub" /grant "*${sid}:(OI)(CI)M" | Out-Null
+          & $env:RUN_MEDIUM --integrity Medium --wait node "$pwd/preview/qa/windows.cjs" $testExe "$pwd/evidence" $stub
           if ($LASTEXITCODE -ne 0) { throw 'synthetic EXE checks failed' }
       - name: Verify the exact tested bytes
         run: |

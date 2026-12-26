@@ -62,28 +62,6 @@ function listen(server) {
   });
 }
 
-// On elevated Windows runners WebView2 150+ ignores environment overrides.
-// Configure only these two executables on a disposable, isolated CI runner.
-// This policy and the debugging port are never part of the launcher itself.
-function webviewAutomation(args) {
-  const name = path.basename(binary);
-  assert(['RAMVERIC-Launcher-Preview.exe','Preview-FIXTURE-ONLY.exe'].includes(name));
-  const key = 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments';
-  const reg = (verb,more=[]) => spawnSync(path.join(process.env.SystemRoot,'System32','reg.exe'),
-    [verb,key,'/v',name,...more], {encoding:'utf8',windowsHide:true});
-  if (reg('query').status === 0) throw new Error('Refusing to overwrite an existing WebView2 test policy');
-  if (reg('add',['/t','REG_SZ','/d',args,'/f']).status!==0) throw new Error('Cannot set the runner WebView2 test policy');
-  let active=true;
-  const clear=() => {
-    if (!active) return;
-    if (reg('delete',['/f']).status!==0) throw new Error('Cannot clear the runner WebView2 test policy');
-    active=false;
-    process.off('exit',clear);
-  };
-  process.once('exit',clear);
-  return clear;
-}
-
 async function start(factor) {
   phase = 'WebView2 start ' + factor;
   const holder = net.createServer();
@@ -113,11 +91,10 @@ async function start(factor) {
     ].join(' ')
   });
   await Promise.all([env.APPDATA, env.LOCALAPPDATA].map(dir => fs.mkdir(dir, {recursive:true})));
-  const clearPolicy = webviewAutomation(env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS);
   const child = spawn(binary, [], { cwd: scratch, env, stdio: 'ignore' });
   let spawnError;
   child.once('error', e => { spawnError = e; });
-  const session = {child,clearPolicy};
+  const session = {child};
   try {
     await eventually(async () => {
       if (spawnError || child.exitCode !== null) return true;
@@ -153,8 +130,7 @@ async function start(factor) {
   }
 }
 
-async function teardown({child, browser, clearPolicy}) {
-  clearPolicy();
+async function teardown({child, browser}) {
   if (child.exitCode === null && !child.killed) child.kill();
   if (browser) await browser.close().catch(() => {});
 }
@@ -186,6 +162,11 @@ async function run(factor, scenario) {
 
 async function diagnose({page, cdp, browser, child}) {
   console.error('Failure during', phase, 'exit code', child.exitCode);
+  if (!page) {
+    const script = 'Get-Process -Id ' + child.pid + ' -ErrorAction SilentlyContinue | Select-Object ProcessName,MainWindowTitle,Responding,SessionId; Get-CimInstance Win32_Process -Filter "ParentProcessId=' + child.pid + '" | ForEach-Object {Write-Host $_.Name ( $_.CommandLine -match "remote-debugging-port=" ) }';
+    const result = spawnSync('pwsh',['-NoProfile','-Command',script],{encoding:'utf8',windowsHide:true});
+    console.log('Window and WebView2 debug presence',result.stdout?.slice(0,600));
+  }
   if (!page && browser) {
     console.error('Pages:', browser.contexts().flatMap(c => c.pages()).map(p => p.url().split('?')[0]));
   }

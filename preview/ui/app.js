@@ -562,6 +562,13 @@ function keyPrompt(g,mode = 'install',path = '') {
 
 async function check(g, mode = 'install', key = null, path = '') {
   if (operation) {toast('Сейчас выполняется другая операция.');return;}
+  if (!navigator.onLine) {
+    const message = 'Нет подключения к интернету. Проверьте сеть и повторите загрузку. Установленная игра доступна без сети.';
+    task = {id:g.id,phase:'error',text:'Загрузка недоступна',error:message};
+    if (dialog.open) finishDialog();
+    go('downloads');
+    return;
+  }
   if (g.key_required && !g.has_key && !key) {keyPrompt(g,mode,path);return;}
   task = {id:g.id,phase:'check',text:'Проверяем подпись и версию…'};
   const input = $('access-key');
@@ -615,7 +622,7 @@ function offer(g) {
 
 async function transfer(g) {
   if (operation) {toast('Сейчас выполняется другая операция.');return;}
-  if (!g.digest || g.key_required && !g.has_key) {await check(g);return;}
+  if (!navigator.onLine || !g.digest || g.key_required && !g.has_key) {await check(g);return;}
   task = {id:g.id,phase:'download',text:'Подготовка загрузки…',canResume:true};
   go('downloads');
   try {
