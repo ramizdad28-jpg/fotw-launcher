@@ -1,0 +1,24 @@
+name: RAMVERIC Preview
+on:
+  push:
+    branches: [preview/ramveric-launcher]
+permissions:
+  contents: read
+concurrency:
+  group: ramveric-preview
+  cancel-in-progress: true
+jobs:
+  preview:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Windows environment and baseline
+        shell: pwsh
+        run: |
+          rustc --version
+          node --version
+          Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application" -Directory | Select-Object Name
+          cargo test --locked -p fotw-core
