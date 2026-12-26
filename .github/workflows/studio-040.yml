@@ -117,7 +117,7 @@ jobs:
           Write-Host "Installed SHA256 $installed"
           $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
           icacls "$pwd/evidence" /grant "*${sid}:(OI)(CI)M" | Out-Null
-          & $env:RUN_MEDIUM --integrity Medium --wait node "$pwd/studio/qa/windows.cjs" $new "$pwd/evidence" $old
+          & $env:RUN_MEDIUM --integrity Medium --wait node "$pwd/studio/qa/installed.cjs"
           if ($LASTEXITCODE -ne 0) { throw 'Installed EXE tests failed' }
           $report = Get-Content -Raw 'evidence/report.json' | ConvertFrom-Json
           if (!$report.success -or $installed -ne $report.binarySha256 -or $sha -ne (Get-FileHash $path).Hash -or (Get-FileHash $old).Hash -ne $before) {throw 'Qualification failed'}
