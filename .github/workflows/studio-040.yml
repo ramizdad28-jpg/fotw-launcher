@@ -31,7 +31,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Invalid JavaScript in $($_.Name)" }
           }
       - name: Rust dependency cache (studio only)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: studio_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
             ~/.cargo/registry/cache
@@ -53,6 +54,17 @@ jobs:
       - name: Build current-user NSIS installer
         working-directory: studio
         run: npx --yes @tauri-apps/cli@2.13.1 build -- --locked
+      - name: Store compiled dependencies before interactive qualification
+        if: steps.studio_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            studio/src-tauri/target/release/deps
+            studio/src-tauri/target/release/build
+            studio/src-tauri/target/release/.fingerprint
+          key: rv-studio-win-rust-1.100.1-${{ hashFiles('studio/src-tauri/Cargo.lock','studio/src-tauri/Cargo.toml') }}
       - name: Prepare non-administrator WebView2 session (disposable runner only)
         shell: pwsh
         run: |
@@ -87,7 +99,22 @@ jobs:
           if ($process.ExitCode) { throw '0.4.0 setup failed' }
           $new = Join-Path $env:LOCALAPPDATA 'RAMVERIC Launcher/ramveric-launcher.exe'
           $installed = (Get-FileHash $new).Hash
-          if ($installed -ne (Get-FileHash 'studio/src-tauri/target/release/ramveric-launcher.exe').Hash -or (Get-FileHash $old).Hash -ne $before) {throw 'Unexpected installed bytes'}
+          if ((Get-FileHash $old).Hash -ne $before) {throw 'The original launcher changed'}
+          # Tauri CLI 2.13.1 restores the unpatched build after writing the installer.
+          # Reproduce its sole UNK to NSS bundle marker change in memory and require
+          # byte equality across the complete installed image. No binary is modified.
+          @'
+          const fs=require('node:fs'),assert=require('node:assert/strict');
+          const expected=fs.readFileSync('studio/src-tauri/target/release/ramveric-launcher.exe');
+          const actual=fs.readFileSync(process.argv[2]);
+          const offset=expected.indexOf('__TAURI_BUNDLE_TYPE_VAR_UNK');
+          assert(offset>=0,'No Tauri bundle type marker');
+          expected.write('__TAURI_BUNDLE_TYPE_VAR_NSS', offset, 'ascii');
+          assert(expected.equals(actual),'Installed bytes do not match the Tauri NSIS build');
+          console.log('Verified exact NSIS payload. Older executable preserved.');
+          '@ | node - $new
+          if ($LASTEXITCODE -ne 0) {throw 'Wrong NSIS image'}
+          Write-Host "Installed SHA256 $installed"
           $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
           icacls "$pwd/evidence" /grant "*${sid}:(OI)(CI)M" | Out-Null
           & $env:RUN_MEDIUM --integrity Medium --wait node "$pwd/studio/qa/windows.cjs" $new "$pwd/evidence" $old
