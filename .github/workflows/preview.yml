@@ -18,16 +18,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Fetch pinned gallery files for offline packaging
+      - name: Pinned Rust and Windows WebView2
         shell: pwsh
         run: |
-          $expected = @('AB9F457EC5ABFA666C28EFD26E5E23F9D4F68811DE68B0FC1B8C9D8D555843F5','B62CAC2C5350A56647A090AC97A795639997E49AF4D93DEF681807469AD94CFF','AA83338AAD9B280D36B5913393915BC1B3F40DD463048BDE8F3535FB7FFA0CE4','B94AFC7FDDB17DBEE694E642A02A0B28DA3446699C8EF1687E50216030BE8AD1','9A867181F98714436D11CF2512AD56852854FFED8676746724E4FDB099B2EB04','6E155B00A1916AEBB1D20D6D14DD1A5301078FF6FEF3C81B3B3E23BA61180B51','EBDCB524B08B6ABC45B7B36E0D5BCD4B375B3184DE12690E9F5BEC52C94A0872')
-          foreach ($i in 1..7) {
-            $uri = "https://fallen-of-the-wild.pages.dev/assets/screens/screen-0$i.jpg"
-            $response = Invoke-WebRequest -Uri $uri -TimeoutSec 30
-            if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([byte[]]$response.Content)) -ne $expected[$i-1]) {throw "gallery content changed"}
-            $data = [Convert]::ToBase64String([byte[]]$response.Content)
-            for ($n = 0; $n -lt $data.Length; $n += 4000) {
-              Write-Host ("photo " + $i + " " + $data.Substring($n,[Math]::Min(4000,$data.Length-$n)))
-            }
-          }
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt
+          rustup override set 1.100.1
+          rustc --version
+          Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application" -Directory | Select-Object Name
+          node --check preview/qa/windows.cjs
+      - name: Rust dependency cache (Preview only)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            preview/src-tauri/target/release/deps
+            preview/src-tauri/target/release/build
+            preview/src-tauri/target/release/.fingerprint
+          key: rv-preview-win-rust-1.100.1-${{ hashFiles('preview/src-tauri/Cargo.lock','preview/src-tauri/Cargo.toml') }}
+      - name: Launcher safety and compatibility tests
+        working-directory: preview/src-tauri
+        run: cargo test --release --locked --lib

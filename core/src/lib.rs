@@ -279,16 +279,26 @@ impl Client {
 
     /// Манифест и подпись лежат в одном файле, поэтому замена версии атомарна.
     pub async fn manifest(&self, channel: &str, public_key: &str) -> Result<Manifest> {
+        Ok(self.signed_manifest(channel, public_key).await?.0)
+    }
+
+    /// Retain the original signed bytes for offline verification. Do not reserialize
+    /// the manifest to reconstruct its signature.
+    pub async fn signed_manifest(
+        &self,
+        channel: &str,
+        public_key: &str,
+    ) -> Result<(Manifest, Envelope)> {
         let url = format!("{}/v1/{}/manifest", self.base, channel);
         let env: Envelope = self.get(&url).await?.json().await.context("ответ сервера не читается")?;
         let m = open_envelope(public_key, &env)?;
         if m.channel != channel { bail!("Не совпадает канал игры"); }
-        Ok(m)
+        Ok((m, env))
     }
 }
 
 /// Подписанный манифест: `m` — байты манифеста в base64, `sig` — подпись Ed25519 этих байт.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct Envelope {
     pub m: String,
     pub sig: String,
@@ -322,6 +332,20 @@ pub async fn download(
     m: &Manifest,
     plan: &Plan,
     stop: Arc<AtomicBool>,
+    report: impl FnMut(&Progress) + Send,
+) -> Result<bool> {
+    download_with_retry_limit(c, root, m, plan, stop, None, report).await
+}
+
+/// As download(), but a client staging a separate build can limit retries per
+/// object. None retains the original unlimited retry policy for existing callers.
+pub async fn download_with_retry_limit(
+    c: &Client,
+    root: &Path,
+    m: &Manifest,
+    plan: &Plan,
+    stop: Arc<AtomicBool>,
+    retry_limit: Option<u32>,
     mut report: impl FnMut(&Progress) + Send,
 ) -> Result<bool> {
     let mut pr = Progress {
@@ -342,6 +366,7 @@ pub async fn download(
         }
         let file_start = pr.done;
         let mut backoff = 2u64;
+        let mut attempts_left = retry_limit;
         loop {
             if stop.load(Ordering::Relaxed) {
                 return Ok(false);
@@ -364,6 +389,12 @@ pub async fn download(
                     let msg = e.to_string();
                     if msg.starts_with("KEY:") || msg.contains("на сервере нет") {
                         return Err(e);
+                    }
+                    if let Some(left) = attempts_left.as_mut() {
+                        if *left == 0 || e.is::<std::io::Error>() || e.is::<InvalidObject>() {
+                            return Err(e);
+                        }
+                        *left -= 1;
                     }
                     pr.retry = msg;
                     pr.speed = 0.0;
@@ -481,6 +512,18 @@ async fn ranges(c: &Client, url: &str, size: u64, part: &Path, mut have: u64,
     Ok(true)
 }
 
+/// A retried network request cannot establish trust in incorrect bytes.
+#[derive(Debug)]
+pub struct InvalidObject(String);
+
+impl std::fmt::Display for InvalidObject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for InvalidObject {}
+
 /// Качает один файл в `.fotwpart`, продолжая с места обрыва. Ok(false) — пауза.
 async fn fetch_one(
     c: &Client,
@@ -493,6 +536,9 @@ async fn fetch_one(
     if have > f.size {
         tokio::fs::remove_file(part).await?;
         have = 0;
+    }
+    if f.size == 0 && !part.try_exists()? {
+        tokio::fs::OpenOptions::new().create_new(true).write(true).open(part).await?;
     }
     if have < f.size && c.direct {
         #[derive(Deserialize)]
@@ -558,7 +604,7 @@ async fn fetch_one(
             if have > f.size {
                 drop(out);
                 tokio::fs::remove_file(part).await.ok();
-                bail!("размер {} не совпал, качаю заново", f.path);
+                return Err(InvalidObject(format!("размер {} не совпал, качаю заново", f.path)).into());
             }
             on(have);
         }
@@ -570,7 +616,7 @@ async fn fetch_one(
     let got = hash_file(part, &mut |_| {}).await?;
     if got != f.sha256 {
         tokio::fs::remove_file(part).await.ok();
-        bail!("файл {} пришёл повреждённым, качаю заново", f.path);
+        return Err(InvalidObject(format!("файл {} пришёл повреждённым, качаю заново", f.path)).into());
     }
     Ok(true)
 }
