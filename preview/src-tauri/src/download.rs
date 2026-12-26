@@ -20,8 +20,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const UNSAFE_DIR: &str =
     "Папка содержит ссылки, чужие файлы или другую установку. Выберите отдельную папку библиотеки.";
-const BAD_PACKAGE: &str =
-    "Состав пакета не прошёл проверку. Снова запросите обновления.";
+const BAD_PACKAGE: &str = "Состав пакета не прошёл проверку. Снова запросите обновления.";
 const BAD_HASH: &str =
     "Файл повреждён или изменился. Повторите загрузку для проверки и замены повреждённого файла.";
 const NO_SPACE: &str =
@@ -114,12 +113,18 @@ fn ensure_dir(path: &Path) -> Result<()> {
 
 fn game_root(library: &Path, id: &str, active: Option<&Path>) -> Result<PathBuf> {
     ensure!(
-        !id.is_empty() && id.len() <= 32
-            && id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        !id.is_empty()
+            && id.len() <= 32
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
             && valid_name(id),
         BAD_PACKAGE
     );
-    ensure!(library.is_absolute() && library.to_str().is_some(), UNSAFE_DIR);
+    ensure!(
+        library.is_absolute() && library.to_str().is_some(),
+        UNSAFE_DIR
+    );
     #[cfg(windows)]
     {
         use std::path::Prefix;
@@ -154,11 +159,15 @@ fn game_root(library: &Path, id: &str, active: Option<&Path>) -> Result<PathBuf>
 fn valid_name(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     let stem = upper.split('.').next().unwrap_or_default().trim_end();
-    let reserved_port = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"))
+    let reserved_port = stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
         .is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n));
     !name.is_empty()
         && !name.ends_with(['.', ' '])
-        && !name.chars().any(|c| c.is_control() || "<>:\"|?*/\\".contains(c))
+        && !name
+            .chars()
+            .any(|c| c.is_control() || "<>:\"|?*/\\".contains(c))
         && !matches!(stem, "CON" | "CONIN$" | "CONOUT$" | "NUL" | "AUX" | "PRN")
         && !reserved_port
         && !is_user_data(name)
@@ -190,15 +199,22 @@ fn audit(stage: &Path, manifest: &Manifest, complete: bool) -> Result<()> {
     while let Some(dir) = todo.pop() {
         for entry in fs::read_dir(dir)? {
             let item = entry?.path();
-            let rel = item.strip_prefix(stage)?.to_str().ok_or_else(|| anyhow!(UNSAFE_DIR))?
-                .replace('\\', "/").to_lowercase();
+            let rel = item
+                .strip_prefix(stage)?
+                .to_str()
+                .ok_or_else(|| anyhow!(UNSAFE_DIR))?
+                .replace('\\', "/")
+                .to_lowercase();
             let meta = fs::symlink_metadata(&item)?;
             ensure!(!linked(&meta), UNSAFE_DIR);
             if meta.is_dir() {
                 ensure!(dirs.contains(&rel), UNSAFE_DIR);
                 todo.push(item);
             } else {
-                ensure!(meta.is_file() && files.contains(&rel) && single_link(&item)?, UNSAFE_DIR);
+                ensure!(
+                    meta.is_file() && files.contains(&rel) && single_link(&item)?,
+                    UNSAFE_DIR
+                );
                 if rel.starts_with(".fotw/") {
                     ensure!(meta.len() <= 32 * 1024 * 1024, UNSAFE_DIR);
                 }
@@ -219,7 +235,9 @@ fn remaining_space(root: &Path, plan: &Plan) -> Result<u64> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
             Err(e) => return Err(e.into()),
         };
-        needed = needed.checked_add(file.size - have).ok_or_else(|| anyhow!(BAD_PACKAGE))?;
+        needed = needed
+            .checked_add(file.size - have)
+            .ok_or_else(|| anyhow!(BAD_PACKAGE))?;
     }
     Ok(needed)
 }
@@ -245,12 +263,7 @@ fn old_index(active: Option<&Path>) -> Option<Installed> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
-async fn seed(
-    old: &Path,
-    root: &Path,
-    stage: &Path,
-    file: &FileEntry,
-) -> Result<bool> {
+async fn seed(old: &Path, root: &Path, stage: &Path, file: &FileEntry) -> Result<bool> {
     if stage.join(format!("{}.fotwpart", file.path)).try_exists()? {
         return Ok(false);
     }
@@ -258,7 +271,11 @@ async fn seed(
         return Ok(false);
     };
     if source.metadata().ok().map(|m| m.len()) != Some(file.size)
-        || fotw_core::hash_file(&source, &mut |_| {}).await.ok().as_ref() != Some(&file.sha256)
+        || fotw_core::hash_file(&source, &mut |_| {})
+            .await
+            .ok()
+            .as_ref()
+            != Some(&file.sha256)
     {
         return Ok(false);
     }
@@ -340,7 +357,9 @@ impl Transfer<'_> {
         let mut size = 0u64;
         for f in &m.files {
             ensure!(f.path.split('/').all(valid_name), BAD_PACKAGE);
-            size = size.checked_add(f.size).ok_or_else(|| anyhow!(BAD_PACKAGE))?;
+            size = size
+                .checked_add(f.size)
+                .ok_or_else(|| anyhow!(BAD_PACKAGE))?;
         }
         ensure!(
             size > 0 && m.files.iter().any(|f| f.path == m.exe && f.size > 0),
@@ -358,7 +377,11 @@ impl Transfer<'_> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
-        let lock = File::options().create(true).read(true).write(true).truncate(false)
+        let lock = File::options()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
             .open(lock_path)?;
         lock.try_lock_exclusive()
             .map_err(|_| anyhow!("Загрузка уже запущена. Дождитесь её завершения."))?;
@@ -443,7 +466,9 @@ impl Transfer<'_> {
                 && installed.exe.as_ref() == Some(&m.exe)
                 && installed.args == m.args
                 && installed.files.len() == m.files.len()
-                && m.files.iter().all(|f| installed.files.get(&f.path) == Some(f)),
+                && m.files
+                    .iter()
+                    .all(|f| installed.files.get(&f.path) == Some(f)),
             BAD_PACKAGE
         );
         if self.stop.load(Ordering::Acquire) {
@@ -453,7 +478,10 @@ impl Transfer<'_> {
         audit(&stage, m, true)?;
         // A new empty slot on the same volume. No replacement, backup cleanup,
         // player-data migration or mutation of the caller's current pointer.
-        let slot = tempfile::Builder::new().prefix("build-").tempdir_in(root)?.keep();
+        let slot = tempfile::Builder::new()
+            .prefix("build-")
+            .tempdir_in(root)?
+            .keep();
         let target = slot.join("game");
         fs::rename(&stage, &target)?;
         Ok(Some(target))
@@ -474,7 +502,14 @@ pub async fn stage(
     if stop.load(Ordering::Acquire) {
         return Ok(None);
     }
-    let job = Transfer { library, id: game_id, existing, client, manifest, stop: stop.clone() };
+    let job = Transfer {
+        library,
+        id: game_id,
+        existing,
+        client,
+        manifest,
+        stop: stop.clone(),
+    };
     let paused = async {
         while !stop.load(Ordering::Acquire) {
             tokio::time::sleep(Duration::from_millis(150)).await;

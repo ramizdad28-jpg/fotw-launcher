@@ -7,14 +7,16 @@ use std::fs::{self, File};
 use std::path::{Component, Path, PathBuf};
 
 const PROJECT: &str = "FallenOfTheWild";
-const ACCESS: &str = "Не удалось проверить сохранения. Подключите исходный диск и проверьте доступ к папке Saved.";
+const ACCESS: &str =
+    "Не удалось проверить сохранения. Подключите исходный диск и проверьте доступ к папке Saved.";
 const UNSAFE: &str = "Обнаружена неподтверждённая ссылка или подмена папки сохранений. Верните исходную папку Saved.";
 const UNKNOWN: &str = "Найдена другая папка Saved. Смена версии приостановлена, чтобы не потерять доступ к сохранениям.";
 const TARGET: &str = "Папка обновления не изолирована или уже содержит сохранения. Выберите другую папку для установки.";
 const LINK: &str = "Windows не удалось подключить сохранения. Выберите локальный диск NTFS и повторите обновление.";
 
 fn named(path: &Path, name: &str) -> bool {
-    path.file_name().is_some_and(|p| p.eq_ignore_ascii_case(name))
+    path.file_name()
+        .is_some_and(|p| p.eq_ignore_ascii_case(name))
 }
 
 fn project_save(p: &Path) -> bool {
@@ -134,8 +136,12 @@ pub fn identity(anchor: &Path) -> Result<String> {
 }
 
 fn new_build(path: &Path, game_id: &str) -> bool {
-    let Some(build) = path.parent() else { return false };
-    let Some(game) = build.parent() else { return false };
+    let Some(build) = path.parent() else {
+        return false;
+    };
+    let Some(game) = build.parent() else {
+        return false;
+    };
     named(path, "game")
         && build
             .file_name()
@@ -215,13 +221,19 @@ mod native {
         let mut info = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
         // SAFETY: dir stays open and the OS initializes info on success.
         let info = unsafe {
-            ensure!(GetFileInformationByHandle(dir.as_raw_handle(), info.as_mut_ptr()) != 0, ACCESS);
+            ensure!(
+                GetFileInformationByHandle(dir.as_raw_handle(), info.as_mut_ptr()) != 0,
+                ACCESS
+            );
             info.assume_init()
         };
         Ok(format!(
             "{:08x}-{:08x}{:08x}-{:08x}{:08x}",
-            info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow,
-            info.ftCreationTime.dwHighDateTime, info.ftCreationTime.dwLowDateTime
+            info.dwVolumeSerialNumber,
+            info.nFileIndexHigh,
+            info.nFileIndexLow,
+            info.ftCreationTime.dwHighDateTime,
+            info.ftCreationTime.dwLowDateTime
         ))
     }
 
@@ -232,7 +244,11 @@ mod native {
         let path = target.to_str().ok_or_else(|| anyhow!(UNSAFE))?;
         let path = path.strip_prefix(r"\\?\").unwrap_or(path);
         ensure!(path.as_bytes().get(1..3) == Some(&b":\\"[..]), UNSAFE);
-        let encode = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+        let encode = |s: &str| {
+            s.encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
         let nt = encode(&format!(r"\??\{path}"));
         let label = encode(path);
         let size = 8 + nt.len() + 2 + label.len() + 2;
@@ -266,9 +282,14 @@ mod native {
         // live until it completes. No output buffer or overlapped structure.
         let ok = unsafe {
             DeviceIoControl(
-                file.as_raw_handle(), FSCTL_SET_REPARSE_POINT,
-                data.as_ptr().cast(), data.len() as u32,
-                null_mut(), 0, &mut returned, null_mut(),
+                file.as_raw_handle(),
+                FSCTL_SET_REPARSE_POINT,
+                data.as_ptr().cast(),
+                data.len() as u32,
+                null_mut(),
+                0,
+                &mut returned,
+                null_mut(),
             )
         };
         ensure!(ok != 0, LINK);
@@ -288,11 +309,20 @@ mod native {
         // SAFETY: synchronous call, output is limited to the backing Vec.
         let ok = unsafe {
             DeviceIoControl(
-                file.as_raw_handle(), FSCTL_GET_REPARSE_POINT,
-                null(), 0, out.as_mut_ptr().cast(), out.len() as u32, &mut n, null_mut(),
+                file.as_raw_handle(),
+                FSCTL_GET_REPARSE_POINT,
+                null(),
+                0,
+                out.as_mut_ptr().cast(),
+                out.len() as u32,
+                &mut n,
+                null_mut(),
             )
         };
-        ensure!(ok != 0 && out.get(..n as usize) == Some(expected.as_slice()), UNSAFE);
+        ensure!(
+            ok != 0 && out.get(..n as usize) == Some(expected.as_slice()),
+            UNSAFE
+        );
         Ok(())
     }
 }
@@ -325,7 +355,8 @@ mod tests {
     use tempfile::{tempdir, TempDir};
 
     fn build(base: &Path, id: &str, suffix: &str) -> PathBuf {
-        let path = base.join("RAMVERIC Preview")
+        let path = base
+            .join("RAMVERIC Preview")
             .join(id)
             .join(format!("build-{suffix}"))
             .join("game");
@@ -390,7 +421,9 @@ mod tests {
         assert_eq!(identity(&anchor).unwrap(), id);
         assert!(verify(&new, "fotw", None).is_err());
         verify(&new, "fotw", Some(&anchor)).unwrap();
-        let second = connect(&new, &next, "fotw", Some(&anchor)).unwrap().unwrap();
+        let second = connect(&new, &next, "fotw", Some(&anchor))
+            .unwrap()
+            .unwrap();
         assert_eq!(second, anchor);
         native::matches(&folder(&new), &anchor).unwrap();
         native::matches(&folder(&next), &anchor).unwrap();

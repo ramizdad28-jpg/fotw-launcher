@@ -39,15 +39,6 @@ jobs:
       - name: Launcher safety and compatibility tests
         working-directory: preview/src-tauri
         run: cargo test --release --locked --lib
-      - name: Review native source formatting
-        if: always()
-        working-directory: preview/src-tauri/src
-        run: |
-          Get-ChildItem -Filter '*.rs' -File | ForEach-Object {
-            rustfmt --edition 2021 --config skip_children=true $_.FullName
-            if ($LASTEXITCODE -ne 0) { throw "rustfmt failed" }
-            $data = [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName))
-            for ($n = 0; $n -lt $data.Length; $n += 4000) {
-              Write-Host ("formatted " + $_.Name + " " + $data.Substring($n,[Math]::Min(4000,$data.Length-$n)))
-            }
-          }
+      - name: Compile the isolated Tauri x64 executable
+        working-directory: preview/src-tauri
+        run: cargo build --release --locked --bin ramveric-preview

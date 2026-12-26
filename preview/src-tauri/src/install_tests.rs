@@ -26,7 +26,9 @@ fn put(root: &Path, path: &str, bytes: &[u8]) {
 
 fn fixture(exe: &[u8], args: &[&str]) -> (TempDir, PathBuf, Manifest) {
     let dir = tempdir().unwrap();
-    let root = dir.path().join("Игры RAMVERIC Preview/fotw/build-тест/game");
+    let root = dir
+        .path()
+        .join("Игры RAMVERIC Preview/fotw/build-тест/game");
     for (path, data) in [
         (EXE, exe),
         (DLL, &b"library"[..]),
@@ -65,11 +67,14 @@ fn pin_covers_sorted_file_metadata_and_arguments() {
         ..Default::default()
     };
     for name in ["x.exe", "data"] {
-        index.files.insert(name.into(), FileEntry {
-            path: name.into(),
-            size: 2,
-            sha256: "ab".into(),
-        });
+        index.files.insert(
+            name.into(),
+            FileEntry {
+                path: name.into(),
+                size: 2,
+                sha256: "ab".into(),
+            },
+        );
     }
     let canonical = br#"["test","x.exe",["arg"],[["data",2,"ab"],["x.exe",2,"ab"]]]"#;
     let digest = format!("{:x}", Sha256::digest(canonical));
@@ -106,12 +111,16 @@ async fn bad_folder_exe_and_corrupt_index_are_actionable() {
     assert!(wrong.to_string().contains("FallenOfTheWild.exe"));
     let path = root.join(STATE_DIR).join("installed.json");
     fs::write(&path, b"{").unwrap();
-    let error = verify(&root, "fotw", Some(&manifest), false).await.unwrap_err();
+    let error = verify(&root, "fotw", Some(&manifest), false)
+        .await
+        .unwrap_err();
     assert_eq!(error.to_string(), BAD_INDEX);
     assert_eq!(fs::read(&path).unwrap(), b"{");
     from_manifest(&manifest).unwrap().save(&root).unwrap();
     fs::remove_file(root.join(EXE)).unwrap();
-    let error = verify(&root, "fotw", Some(&manifest), false).await.unwrap_err();
+    let error = verify(&root, "fotw", Some(&manifest), false)
+        .await
+        .unwrap_err();
     assert_eq!(error.to_string(), BAD_EXE);
     assert_eq!(fs::read(root.join(SAVE)).unwrap(), b"unchanged");
 }
@@ -150,7 +159,9 @@ async fn rejects_changed_content_and_unlisted_code() {
     fs::write(root.join(DATA), b"content").unwrap();
     for path in ["other.EXE", "Other/Plugins/extra.DLL"] {
         put(&root, path, b"unexpected");
-        let err = verify(&root, "fotw", Some(&manifest), false).await.unwrap_err();
+        let err = verify(&root, "fotw", Some(&manifest), false)
+            .await
+            .unwrap_err();
         assert_eq!(err.to_string(), EXTRA_CODE);
         fs::remove_file(root.join(path)).unwrap();
     }
@@ -161,8 +172,15 @@ async fn rejects_changed_content_and_unlisted_code() {
 #[test]
 fn windows_special_paths_are_not_launch_targets() {
     for name in [
-        "../other.exe", "Saved/other.exe", "C:/other.exe", "bin/CON.exe",
-        "other.exe:stream", "a/LPT1.dll", "aux .exe", "dir./bad.exe", "bin\\other.exe",
+        "../other.exe",
+        "Saved/other.exe",
+        "C:/other.exe",
+        "bin/CON.exe",
+        "other.exe:stream",
+        "a/LPT1.dll",
+        "aux .exe",
+        "dir./bad.exe",
+        "bin\\other.exe",
     ] {
         assert!(check_relative(name).is_err(), "{name}");
     }
@@ -184,7 +202,9 @@ async fn rejects_directory_junctions_even_for_matching_files() {
     }
     #[cfg(unix)]
     std::os::unix::fs::symlink("Actual", root.join("Binaries")).unwrap();
-    let error = verify(&root, "fotw", Some(&manifest), false).await.unwrap_err();
+    let error = verify(&root, "fotw", Some(&manifest), false)
+        .await
+        .unwrap_err();
     assert_eq!(error.to_string(), INDIRECT);
     assert_eq!(fs::read(root.join(SAVE)).unwrap(), b"unchanged");
 }
@@ -198,7 +218,9 @@ async fn windows_offline_spawn_uses_verified_exe_args_and_working_directory() {
     let bytes = fs::read(tool).unwrap();
     let (_dir, root, manifest) = fixture(&bytes, &["/x", "/c:preview-ok", "marker.txt"]);
     put(&root, "marker.txt", b"preview-ok\r\n");
-    let checked = inspect(&root, "fotw", Some(&manifest), false).await.unwrap();
+    let checked = inspect(&root, "fotw", Some(&manifest), false)
+        .await
+        .unwrap();
     assert!(fs::write(root.join(EXE), b"replaced").is_err());
     assert!(fs::write(root.join(DLL), b"replaced").is_err());
     drop(checked);

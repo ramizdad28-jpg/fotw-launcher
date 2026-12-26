@@ -15,12 +15,12 @@ use std::process::{Child, Command};
 // Canonical index of the verified alpha 0.0.7 manifest. Pin the complete file
 // set, version, executable and arguments, not just the bootstrap executable.
 // JSON UTF-8 of [version,exe,args,[[path,size,sha256],...]] sorted by path.
-const FOTW_INDEX_SHA256: &str =
-    "221ffec05931fea442f2ae3ba491bfab7f8bb40f7ca822e0a3606ac4850fdeec";
+const FOTW_INDEX_SHA256: &str = "221ffec05931fea442f2ae3ba491bfab7f8bb40f7ca822e0a3606ac4850fdeec";
 const MAX_INDEX: u64 = 16 * 1024 * 1024;
 const BAD_FOLDER: &str = "Папка игры недоступна. Проверьте путь и подключение диска.";
 const INDIRECT: &str = "В пути есть ссылка или точка подключения. Выберите папку игры напрямую.";
-const BAD_INDEX: &str = "Индекс .fotw/installed.json повреждён. Выберите другую папку или восстановите установку.";
+const BAD_INDEX: &str =
+    "Индекс .fotw/installed.json повреждён. Выберите другую папку или восстановите установку.";
 const BAD_EXE: &str = "Не найден EXE игры. Выберите корневую папку с исполняемым файлом.";
 const DENIED: &str = "Не удаётся прочитать файлы игры. Проверьте права доступа и закройте другие программы установки.";
 const UNVERIFIED: &str = "Версия или файлы установки не подтверждены. Проверьте обновления с ключом доступа или выберите другую папку.";
@@ -196,20 +196,31 @@ fn check_relative(path: &str) -> Result<()> {
     ensure!(!is_user_data(path), UNVERIFIED);
     for part in path.split('/') {
         ensure!(
-            !part.chars().any(|c| c.is_control() || "<>\"|?*".contains(c)),
+            !part
+                .chars()
+                .any(|c| c.is_control() || "<>\"|?*".contains(c)),
             UNVERIFIED
         );
-        let stem = part.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+        let stem = part
+            .split('.')
+            .next()
+            .unwrap_or("")
+            .trim_end()
+            .to_ascii_uppercase();
         let numbered_device = stem
             .strip_prefix("COM")
             .or_else(|| stem.strip_prefix("LPT"))
             .is_some_and(|s| {
                 s.chars().count() == 1
-                    && s.chars().all(|c| c.is_ascii_digit() || matches!(c, '¹' | '²' | '³'))
+                    && s.chars()
+                        .all(|c| c.is_ascii_digit() || matches!(c, '¹' | '²' | '³'))
             });
         ensure!(
             !numbered_device
-                && !matches!(stem.as_str(), "AUX" | "NUL" | "CON" | "PRN" | "CONIN$" | "CONOUT$"),
+                && !matches!(
+                    stem.as_str(),
+                    "AUX" | "NUL" | "CON" | "PRN" | "CONIN$" | "CONOUT$"
+                ),
             UNVERIFIED
         );
     }
@@ -219,8 +230,20 @@ fn check_relative(path: &str) -> Result<()> {
 fn runtime(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     [
-        ".exe", ".dll", ".asi", ".pyd", ".ocx", ".cpl", ".com", ".scr", ".sys", ".bat", ".cmd",
-        ".ps1", ".exe.manifest", ".exe.local",
+        ".exe",
+        ".dll",
+        ".asi",
+        ".pyd",
+        ".ocx",
+        ".cpl",
+        ".com",
+        ".scr",
+        ".sys",
+        ".bat",
+        ".cmd",
+        ".ps1",
+        ".exe.manifest",
+        ".exe.local",
     ]
     .iter()
     .any(|ext| lower.ends_with(ext))
@@ -291,7 +314,9 @@ fn prepare(root: PathBuf, game_id: &str, trusted: Option<&Manifest>) -> Result<C
         }
         let file = lock(&path, false, missing)?;
         ensure!(
-            path.canonicalize().map_err(|_| anyhow!(DENIED))?.starts_with(&base),
+            path.canonicalize()
+                .map_err(|_| anyhow!(DENIED))?
+                .starts_with(&base),
             INDIRECT
         );
         ensure!(
@@ -300,7 +325,11 @@ fn prepare(root: PathBuf, game_id: &str, trusted: Option<&Manifest>) -> Result<C
         );
         leases.push(file);
     }
-    Ok(Checked { root, index, _leases: leases })
+    Ok(Checked {
+        root,
+        index,
+        _leases: leases,
+    })
 }
 
 async fn inspect(
@@ -348,16 +377,24 @@ pub async fn verify(
 /// caller-provided arguments, writes to the game folder, or save redirection.
 pub async fn launch(root: &Path, game_id: &str, trusted: Option<&Manifest>) -> Result<Child> {
     let checked = inspect(root, game_id, trusted, false).await?;
-    let relative = checked.index.exe.as_deref().ok_or_else(|| anyhow!(BAD_EXE))?;
+    let relative = checked
+        .index
+        .exe
+        .as_deref()
+        .ok_or_else(|| anyhow!(BAD_EXE))?;
     let exe = checked.root.join(relative);
     let result = Command::new(&exe)
         .args(&checked.index.args)
         .current_dir(exe.parent().unwrap_or(root))
         .spawn()
         .map_err(|err| match err.raw_os_error() {
-            Some(193 | 216) => anyhow!("Windows не распознаёт EXE игры. Проверьте файлы и версию Windows."),
+            Some(193 | 216) => {
+                anyhow!("Windows не распознаёт EXE игры. Проверьте файлы и версию Windows.")
+            }
             Some(5 | 740) => anyhow!("Windows не разрешила запуск игры. Проверьте права доступа."),
-            _ => anyhow!("Не удалось запустить игру. Проверьте файлы и закройте другие экземпляры."),
+            _ => {
+                anyhow!("Не удалось запустить игру. Проверьте файлы и закройте другие экземпляры.")
+            }
         });
     drop(checked);
     result
