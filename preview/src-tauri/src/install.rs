@@ -37,6 +37,17 @@ fn fingerprint(index: &Installed) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
+// Checked on every use, including a cache reloaded from Preview settings.
+// A hash of the values alone would not bind the map's lookup keys.
+pub(crate) fn require_pin(index: &Installed) -> Result<()> {
+    ensure!(
+        index.files.iter().all(|(p, f)| p == &f.path)
+            && fingerprint(index)? == FOTW_INDEX_SHA256,
+        UNVERIFIED
+    );
+    Ok(())
+}
+
 fn indirect(md: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
@@ -61,11 +72,19 @@ fn local_root(root: &Path) -> Result<PathBuf> {
     #[cfg(windows)]
     {
         use std::path::Prefix;
-        ensure!(
-            matches!(root.components().next(), Some(Component::Prefix(p))
-                if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))),
-            "Выберите папку на локальном диске."
-        );
+        use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+        let drive = match root.components().next() {
+            Some(Component::Prefix(p)) => match p.kind() {
+                Prefix::Disk(d) | Prefix::VerbatimDisk(d) => d,
+                _ => bail!("Выберите папку на локальном диске."),
+            },
+            _ => bail!("Выберите папку на локальном диске."),
+        };
+        let volume = [drive as u16, b':' as u16, b'\\' as u16, 0];
+        // SAFETY: null-terminated drive root, live until the call returns.
+        // Accept removable, fixed, optical and RAM disks, excluding mapped drives.
+        let kind = unsafe { GetDriveTypeW(volume.as_ptr()) };
+        ensure!(matches!(kind, 2 | 3 | 5 | 6), "Выберите папку на локальном диске.");
     }
     let parents: Vec<_> = root.ancestors().collect();
     for p in parents.into_iter().rev() {
@@ -121,6 +140,26 @@ fn exists(path: &Path) -> Result<bool> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(_) => Err(anyhow!(DENIED)),
     }
+}
+
+// Metadata only. A damaged or unreadable local index must never be treated
+// as missing. Check .fotw itself before addressing anything underneath it.
+pub(crate) fn missing_index(root: &Path) -> Result<bool> {
+    local_root(root)?;
+    let _root = lock(root, true, BAD_FOLDER)?;
+    let dir = root.join(STATE_DIR);
+    if exists(&dir)? {
+        let _dir = lock(&dir, true, BAD_INDEX)?;
+        if exists(&dir.join("installed.json"))? {
+            return Ok(false);
+        }
+    }
+    let _exe = lock(
+        &root.join("FallenOfTheWild.exe"),
+        false,
+        "Не найден FallenOfTheWild.exe. Выберите корневую папку Fallen of the Wild.",
+    )?;
+    Ok(true)
 }
 
 // Installed::load intentionally treats corrupt and missing state identically.
@@ -185,9 +224,9 @@ fn approved_index(root: &Path, game_id: &str, trusted: Option<&Manifest>) -> Res
             exists(&root.join("FallenOfTheWild.exe"))?,
             "Не найден FallenOfTheWild.exe. Выберите корневую папку Fallen of the Wild."
         );
-        bail!("Нет индекса .fotw/installed.json. Получите подписанный список файлов с ключом доступа или выберите другую папку.");
+        bail!("Не найден индекс .fotw/installed.json. Выберите папку FOTW заново для проверки файлов.");
     };
-    ensure!(fingerprint(&index)? == FOTW_INDEX_SHA256, UNVERIFIED);
+    require_pin(&index)?;
     Ok(index)
 }
 
@@ -284,10 +323,10 @@ struct Checked {
     _leases: Vec<File>,
 }
 
-fn prepare(root: PathBuf, game_id: &str, trusted: Option<&Manifest>) -> Result<Checked> {
+fn prepare(root: PathBuf, resolve: impl FnOnce(&Path) -> Result<Installed>) -> Result<Checked> {
     let base = local_root(&root)?;
     let mut leases = vec![lock(&root, true, BAD_FOLDER)?];
-    let index = approved_index(&root, game_id, trusted)?;
+    let index = resolve(&root)?;
     let relative = index.exe.as_deref().ok_or_else(|| anyhow!(BAD_EXE))?;
     ensure!(
         relative.to_ascii_lowercase().ends_with(".exe") && index.files.contains_key(relative),
@@ -332,15 +371,48 @@ fn prepare(root: PathBuf, game_id: &str, trusted: Option<&Manifest>) -> Result<C
     })
 }
 
+// Recovery may borrow the exact same preflight and file locks, but cannot
+// acquire a launchable Checked object without first satisfying the full pin.
+pub(crate) fn recovery_locks(root: PathBuf, template: Installed) -> Result<Vec<File>> {
+    let checked = prepare(root, |path| {
+        ensure!(missing_index(path)?, BAD_INDEX);
+        Ok(template)
+    })?;
+    Ok(checked._leases)
+}
+
+enum Source {
+    Standard(Option<Manifest>),
+    Recovered(Installed),
+}
+
+impl From<Option<&Manifest>> for Source {
+    fn from(m: Option<&Manifest>) -> Self {
+        Self::Standard(m.cloned())
+    }
+}
+
 async fn inspect(
     root: &Path,
     game_id: &str,
-    trusted: Option<&Manifest>,
+    source: impl Into<Source>,
     deep: bool,
 ) -> Result<Checked> {
     // All filesystem walks run off the UI thread, including on slow disks.
-    let (path, id, manifest) = (root.to_owned(), game_id.to_owned(), trusted.cloned());
-    let checked = tokio::task::spawn_blocking(move || prepare(path, &id, manifest.as_ref()))
+    let (path, id, source) = (root.to_owned(), game_id.to_owned(), source.into());
+    let checked = tokio::task::spawn_blocking(move || {
+        prepare(path, |root| match source {
+            Source::Standard(m) => approved_index(root, &id, m.as_ref()),
+            Source::Recovered(index) => {
+                ensure!(id == "fotw", UNVERIFIED);
+                require_pin(&index)?;
+                if let Some(local) = read_index(root)? {
+                    require_pin(&local)?;
+                }
+                Ok(index)
+            }
+        })
+    })
         .await
         .map_err(|_| anyhow!(DENIED))??;
     for entry in checked.index.files.values() {
@@ -373,10 +445,28 @@ pub async fn verify(
     Ok(inspect(root, game_id, trusted, deep).await?.index)
 }
 
+pub async fn verify_recovered(
+    root: &Path,
+    game_id: &str,
+    recovered: &Installed,
+    deep: bool,
+) -> Result<Installed> {
+    Ok(inspect(root, game_id, Source::Recovered(recovered.clone()), deep)
+        .await?
+        .index)
+}
+
+pub async fn launch_recovered(root: &Path, game_id: &str, recovered: &Installed) -> Result<Child> {
+    spawn(inspect(root, game_id, Source::Recovered(recovered.clone()), false).await?)
+}
+
 /// Always re-check the files immediately before spawning. No network, shell,
 /// caller-provided arguments, writes to the game folder, or save redirection.
 pub async fn launch(root: &Path, game_id: &str, trusted: Option<&Manifest>) -> Result<Child> {
-    let checked = inspect(root, game_id, trusted, false).await?;
+    spawn(inspect(root, game_id, trusted, false).await?)
+}
+
+fn spawn(checked: Checked) -> Result<Child> {
     let relative = checked
         .index
         .exe
@@ -385,7 +475,7 @@ pub async fn launch(root: &Path, game_id: &str, trusted: Option<&Manifest>) -> R
     let exe = checked.root.join(relative);
     let result = Command::new(&exe)
         .args(&checked.index.args)
-        .current_dir(exe.parent().unwrap_or(root))
+        .current_dir(exe.parent().unwrap_or(&checked.root))
         .spawn()
         .map_err(|err| match err.raw_os_error() {
             Some(193 | 216) => {

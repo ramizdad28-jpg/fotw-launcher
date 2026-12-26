@@ -18,6 +18,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Pinned Rust and Windows WebView2
         shell: pwsh
         run: |
@@ -27,8 +28,17 @@ jobs:
           Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application" -Directory | Select-Object Name
           node --check preview/qa/windows.cjs
           node --check preview/qa/fixture.cjs
+          node --check preview/qa/controls.cjs
           node --check preview/ui/app.js
           npm ci --prefix preview/qa --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'Browser harness setup failed' }
+          $manifest = Get-Content -Raw 'preview/src-tauri/tauri.conf.json' | ConvertFrom-Json
+          if ($manifest.identifier -ne 'com.ramveric.studios.launcher.preview' -or $manifest.bundle.active) {throw 'Expected isolated, portable Preview only'}
+          $unexpected = Get-ChildItem 'preview/src-tauri/src','preview/ui' -Recurse -File -Include '*.rs','*.js','*.html' |
+            Select-String -Pattern 'com\.ramveric\.fotw\.launcher|LAUNCHER_SIGNING_KEY|latest\.json|launcher_update|reports::send'
+          if ($unexpected) {throw 'Unexpected legacy or publishing integration in Preview'}
+          git diff --exit-code f4218f7d1844a79ce01491f1f29b72aeaea316ba HEAD -- launcher/ worker/ publish/ .github/workflows/build.yml
+          if ($LASTEXITCODE -ne 0) {throw 'Production client or distribution was changed'}
       - name: Rust dependency cache (Preview only)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -116,3 +126,15 @@ jobs:
           path: dist/
           retention-days: 7
           if-no-files-found: error
+      - name: Review native source formatting
+        if: always()
+        working-directory: preview/src-tauri/src
+        run: |
+          Get-ChildItem -Filter '*.rs' -File | ForEach-Object {
+            rustfmt --edition 2021 --config skip_children=true $_.FullName
+            if ($LASTEXITCODE -ne 0) { throw "rustfmt failed" }
+            $data = [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName))
+            for ($n = 0; $n -lt $data.Length; $n += 4000) {
+              Write-Host ("formatted " + $_.Name + " " + $data.Substring($n,[Math]::Min(4000,$data.Length-$n)))
+            }
+          }

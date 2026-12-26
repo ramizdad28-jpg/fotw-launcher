@@ -90,6 +90,11 @@ async function prepare(copyPath, gamePath) {
   assert(!below(copy,game) && !below(game,copy) && path.relative(copy,game), 'Use separate test directories');
   const install = await checked(path.join(copy,'src-tauri/src/install.rs'),'file');
   const config = await checked(path.join(copy,'src-tauri/tauri.conf.json'),'file');
+  const inventory = await checked(path.join(copy,'fotw-0.0.7-files.json'),'file');
+  const recovery = await checked(path.join(copy,'src-tauri/src/recover.rs'),'file');
+  const recoverySource = await fs.readFile(recovery,'utf8');
+  assert.equal(JSON.parse(await fs.readFile(inventory,'utf8')).length,44);
+  assert.equal(recoverySource.split('Some("0.0.7".to_owned())').length,2);
   const text = await fs.readFile(install,'utf8');
   const pin = /(const\s+FOTW_INDEX_SHA256\s*:\s*&(?:'static\s+)?str\s*=\s*")([0-9a-f]{64})("\s*;)/g;
   const matches = [...text.matchAll(pin)];
@@ -114,13 +119,15 @@ async function prepare(copyPath, gamePath) {
   await fs.writeFile(path.join(state,'installed.json'),JSON.stringify(index),{flag:'wx'});
 
   // Keep the validator and all signature/key handling intact. Only the exact
-  // offline index digest and the app identity differ in this disposable copy.
+  // synthetic reference data and the app identity differ in this disposable copy.
   app.identifier = appId + '.fixture';
   app.app.windows[0].title = 'RAMVERIC Launcher — TEST FIXTURE';
   const altered = text.replace(pin,(_,start,old,end) => start + fingerprint + end);
   assert.equal(altered.replace(fingerprint,productionPin),text);
   await fs.writeFile(config, JSON.stringify(app,null,2) + '\n');
   await fs.writeFile(install, altered);
+  await fs.writeFile(inventory,JSON.stringify([[exe,entry.size]]));
+  await fs.writeFile(recovery,recoverySource.replace('Some("0.0.7".to_owned())','Some("0.0.7-fixture".to_owned())'));
   console.log('TEST FIXTURE ONLY. Separate identity:', app.identifier, 'offline index SHA-256:', fingerprint);
 }
 

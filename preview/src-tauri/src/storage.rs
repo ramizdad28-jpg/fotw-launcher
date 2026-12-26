@@ -26,12 +26,15 @@ pub struct Binding {
     pub root: PathBuf,
     pub version: String,
     pub proof: Option<Envelope>,
+    #[serde(default)]
+    pub recovered: Option<fotw_core::Installed>,
     // DPAPI protects the binding of the exact old directory to this new root.
     pub anchor: Option<String>,
 }
 
 impl Binding {
     pub fn trusted(&self, p: &Package) -> Result<Option<Manifest>> {
+        ensure!(self.proof.is_none() || self.recovered.is_none(), DATA);
         self.proof.as_ref().map(|e| p.trusted(e)).transpose()
     }
     pub fn bind_saves(&mut self, id: &str, path: Option<PathBuf>) -> Result<()> {
@@ -265,6 +268,7 @@ mod tests {
             root: tmp.path().join(v),
             version: v.to_owned(),
             proof: None,
+            recovered: None,
             anchor: None,
         };
         app.change(|s| s.edit("fotw").activate(binding("old")))

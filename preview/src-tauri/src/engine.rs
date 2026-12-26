@@ -1,6 +1,6 @@
 use crate::{
     catalog::{self, Game},
-    download, install, saves,
+    download, install, recover, saves,
     storage::{Binding, Settings, Slot, Store},
     vault,
 };
@@ -200,6 +200,23 @@ impl Studio {
         self.stop.store(true, Ordering::Release)
     }
 
+    async fn cancellable<T>(&self, work: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+        self.stop.store(false, Ordering::Release);
+        let cancelled = async {
+            while !self.stop.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = cancelled => bail!("Проверка отменена."),
+            result = work => {
+                ensure!(!self.stop.load(Ordering::Acquire), "Проверка отменена.");
+                result
+            }
+        }
+    }
+
     pub async fn perform(
         &self,
         id: &str,
@@ -235,39 +252,15 @@ impl Studio {
         }
         match action {
             Action::Link { path } => {
-                let binding = if let Some(b) = slot
-                    .active
-                    .iter()
-                    .chain(slot.previous.iter())
-                    .find(|b| b.root == path)
-                {
-                    verify_binding(game, b, true).await?;
-                    b.clone()
-                } else {
-                    // Prefer the pinned existing installation even when a newer
-                    // manifest has been checked for a different directory.
-                    let (inst, proof) = match install::verify(&path, id, None, true).await {
-                        Ok(inst) => (inst, None),
-                        Err(e) => {
-                            let Some(proof) = slot.available.clone() else {
-                                return Err(e);
-                            };
-                            let m = p.trusted(&proof)?;
-                            (
-                                install::verify(&path, id, Some(&m), true).await?,
-                                Some(proof),
-                            )
-                        }
-                    };
-                    let b = Binding {
-                        root: path,
-                        version: inst.version.ok_or_else(|| anyhow!(BAD))?,
-                        proof,
-                        anchor: None,
-                    };
-                    b.check_anchor(id).await?;
-                    b
-                };
+                let known = slot.active.iter().chain(slot.previous.iter()).find(|b| b.root == path);
+                let binding = self.cancellable(async { Ok(match known {
+                    Some(b) if b.anchor.is_some() => {
+                        // Never silently forget a verified link to Saved.
+                        verify_binding(game, b, true).await?;
+                        b.clone()
+                    }
+                    _ => inspect_folder(game, &slot, path).await?,
+                }) }).await?;
                 self.store.change(|s| s.edit(id).activate(binding))?;
             }
             Action::Validate => {
@@ -280,7 +273,11 @@ impl Studio {
                 let current = active()?;
                 let trusted = current.trusted(p)?;
                 current.check_anchor(id).await?;
-                let mut child = install::launch(&current.root, id, trusted.as_ref()).await?;
+                let mut child = if let Some(index) = &current.recovered {
+                    install::launch_recovered(&current.root, id, index).await?
+                } else {
+                    install::launch(&current.root, id, trusted.as_ref()).await?
+                };
                 let id = id.to_owned();
                 let running = self.running.clone();
                 running
@@ -304,13 +301,13 @@ impl Studio {
                 let prior = slot
                     .previous
                     .ok_or_else(|| anyhow!("Нет предыдущей установки."))?;
-                verify_binding(game, &prior, true).await?;
+                self.cancellable(verify_binding(game, &prior, true)).await?;
                 self.store.change(|s| s.edit(id).activate(prior))?;
             }
             Action::Check { key } => {
                 let clean = key.as_deref().map(str::trim).filter(|v| !v.is_empty());
                 let client = access(game, &slot, clean, settings.direct)?;
-                let verified = signed(&client, game, &slot).await?;
+                let verified = self.cancellable(signed(&client, game, &slot)).await?;
                 let digest = catalog::digest(&verified)?;
                 let saved = clean
                     .map(vault::seal)
@@ -371,6 +368,7 @@ impl Studio {
                     root,
                     version: m.version,
                     proof: Some(proof.clone()),
+                    recovered: None,
                     anchor: None,
                 };
                 if let Some(original) = &slot.active {
@@ -398,9 +396,56 @@ impl Studio {
         Ok(json!({"view":self.view()}))
     }
 }
+
+async fn inspect_folder(game: &Game, slot: &Slot, path: PathBuf) -> Result<Binding> {
+    let id = game.id.as_str();
+    let p = game.package()?;
+    // Reading the signed release's known file set is sufficient to recover a
+    // missing 0.0.7 index. Never write into a manually selected installation.
+    let unindexed = if id == "fotw" {
+        let root = path.clone();
+        tokio::task::spawn_blocking(move || recover::needed(&root))
+            .await.map_err(|_| anyhow!(BAD))??
+    } else { false };
+    let local = if unindexed {
+        match recover::index(&path).await {
+            Ok(index) => install::verify_recovered(&path,id,&index,false).await.map(|i|(i,Some(index))),
+            Err(e) => Err(e),
+        }
+    } else {
+        install::verify(&path,id,None,true).await.map(|index|(index,None))
+    };
+    let (index, recovered, proof) = match local {
+        Ok((i, recovered)) => (i,recovered,None),
+        Err(error) => {
+            // A different version can only be verified with a matching,
+            // signature-checked manifest from this game's own channel.
+            let proof = slot.available.as_ref().or_else(|| {
+                slot.active.iter().chain(slot.previous.iter()).find(|b|b.root==path)?.proof.as_ref()
+            });
+            let Some(proof) = proof else { return Err(error) };
+            let m = p.trusted(proof)?;
+            (install::verify(&path,id,Some(&m),true).await?,None,Some(proof.clone()))
+        }
+    };
+    let b = Binding {
+        root: path,
+        version: index.version.ok_or_else(||anyhow!(BAD))?,
+        proof,
+        recovered,
+        anchor: None,
+    };
+    b.check_anchor(id).await?;
+    Ok(b)
+}
+
 async fn verify_binding(game: &Game, b: &Binding, deep: bool) -> Result<()> {
     let trusted = b.trusted(game.package()?)?;
-    let inst = install::verify(&b.root, &game.id, trusted.as_ref(), deep).await?;
+    let inst = if let Some(index) = &b.recovered {
+        install::verify_recovered(&b.root, &game.id, index, deep).await?
+    } else {
+        install::verify(&b.root, &game.id, trusted.as_ref(), deep).await?
+    };
     ensure!(inst.version.as_ref() == Some(&b.version), BAD);
     b.check_anchor(&game.id).await?;
     Ok(())
@@ -423,6 +468,7 @@ mod tests {
             root: tmp.path().join("old"),
             version: "test".into(),
             proof: None,
+            recovered: None,
             anchor: None,
         });
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

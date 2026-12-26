@@ -3,6 +3,7 @@ pub mod catalog;
 pub mod download;
 pub mod engine;
 pub mod install;
+pub mod recover;
 pub mod saves;
 pub mod storage;
 #[path = "../../../launcher/src-tauri/src/vault.rs"]

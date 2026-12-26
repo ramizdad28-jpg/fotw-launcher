@@ -12,6 +12,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { chromium } = require('playwright-core');
+const controls = require('./controls.cjs');
 
 assert.equal(process.platform, 'win32', 'Windows is required');
 assert.equal(process.env.GITHUB_ACTIONS, 'true', 'This test runs in CI');
@@ -397,6 +398,7 @@ async function exercise(session) {
   trace('clean Preview starts uninstalled');
   await matrix(session);
   await nav(page,'fotw');
+  await controls({session,nav,trace,shot,phase: label => { phase = label; }});
   phase = 'keyboard navigation';
   await page.locator('#nav-fotw').focus();
   await page.keyboard.press('ArrowDown');
@@ -435,6 +437,7 @@ async function restarted(session, expectedTheme, nextTheme) {
   await settle(page);
   await shot(session,'checks/native-' + Math.round(report.native.at(-1).requested*100));
   await nav(page,'settings');
+  await controls.restart({session,trace,expected:!!nextTheme});
   assert.equal(await page.locator('#theme').inputValue(),expectedTheme,'Theme did not survive restart');
   if (nextTheme) await appearance(page,nextTheme);
   trace('new EXE process restores ' + expectedTheme + ' independently of WebView storage');
@@ -454,6 +457,13 @@ async function testFixture() {
     await size(session,1280,720,1);
     await expectPrimary(session.page,'Установить');
     await link(session,invalid,'missing-exe','no-exe');
+    const noIndex = path.join(scratch,'Копия без индекса');
+    await fs.mkdir(noIndex);
+    await fs.copyFile(path.join(folder,'FallenOfTheWild.exe'),path.join(noIndex,'FallenOfTheWild.exe'));
+    await link(session,noIndex,'valid');
+    await assert.rejects(fs.access(path.join(noIndex,'.fotw')),{code:'ENOENT'});
+    await assert.rejects(fs.access(path.join(noIndex,'started.txt')),{code:'ENOENT'});
+    trace('offline discovery with no local index did not write to the game folder');
     await link(session,folder,'valid');
     await shot(session,'linked');
     assert.deepEqual(await fs.readFile(save),snapshot);

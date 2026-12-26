@@ -387,7 +387,7 @@ function editFolder(g) {
           value="${escapeText(g.installed?.[0] || '')}" placeholder="Выберите папку или вставьте путь">
         <button class="secondary" type="button" id="browse-folder">${icon('folder')}Обзор</button>
       </div>
-      <span class="hint" id="link-hint" role="status">При первом подключении проверяются все файлы. Большая игра может занять несколько минут.</span>
+      <span class="hint" id="link-hint" role="status">При первом подключении проверяются все файлы. Это может занять несколько минут.</span>
       <div class="error" id="link-error" role="alert"></div>
       <div class="dialog-actions">
         <button type="button" class="link" id="link-proof" hidden>Проверить версию с ключом</button>
@@ -433,7 +433,7 @@ function editFolder(g) {
       toast('Установка проверена. Игра готова к запуску.');
     } catch (e) {
       error.textContent = String(e);
-      proof.hidden = !/подтверждены|индекса/.test(String(e));
+      proof.hidden = !/подтверждены|индекс|Размер файла|файлов игры|контрольная сумма/i.test(String(e));
       button.disabled = false;
       field.disabled = false;
       form.querySelector('#browse-folder').disabled = false;
@@ -593,6 +593,7 @@ async function check(g, mode = 'install', key = null, path = '') {
     } else offer(fresh);
   } catch (e) {
     task = {id:g.id,phase:'error',text:'Не удалось получить пакет',error:String(e)};
+    if (String(e).includes('Проверка отменена')) {task = null;return;}
     if (input?.isConnected && dialog.open) throw e;
     go('downloads');
   } finally {render();}
@@ -729,6 +730,7 @@ document.addEventListener('change', event => {
 });
 dialog.addEventListener('close', () => {
   if (dialog.open) return;
+  if (operation && ['check','link','rollback'].includes(operation.op)) invoke('pause').catch(()=>{});
   modalFrame = null;
   dialog.replaceChildren();
   dialog.className = '';
