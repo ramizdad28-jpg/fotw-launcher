@@ -18,20 +18,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Verify the official media list
+      - name: Check official gallery and capture its public thumbnails
+        shell: pwsh
         run: |
-          $uri = 'https://fallen-of-the-wild.pages.dev/assets/main.js'
-          $js = (Invoke-WebRequest -Uri $uri -TimeoutSec 30).Content
-          foreach ($line in ($js -split "`n")) {
-            if ($line -match '(?i)\.(?:png|webp|jpg|jpeg|svg|avif)|screen-|gallery|shots') {
-              Write-Output ("art " + $line.Trim().Substring(0,[Math]::Min(600,$line.Trim().Length)))
-            }
+          Add-Type -AssemblyName System.Drawing
+          foreach ($i in 1..8) {
+            $uri = "https://fallen-of-the-wild.pages.dev/assets/screens/screen-0$i.jpg"
+            $response = Invoke-WebRequest -SkipHttpErrorCheck -Uri $uri -TimeoutSec 30
+            if ($response.StatusCode -ne 200 -or $response.Headers.'Content-Type' -notmatch 'image/') {Write-Host "missing $i"; continue}
+            $stream = [IO.MemoryStream]::new([byte[]]$response.Content)
+            $img = [Drawing.Image]::FromStream($stream)
+            $photo = $img.GetThumbnailImage(480,[math]::Round(480 * $img.Height / $img.Width),$null,[IntPtr]::Zero)
+            $out = [IO.MemoryStream]::new()
+            $photo.Save($out,[Drawing.Imaging.ImageFormat]::Jpeg)
+            Write-Host "asset $i $($img.Width)x$($img.Height) $($response.Content.Length) $([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([byte[]]$response.Content)))"
+            Write-Host "jpg $i $([Convert]::ToBase64String($out.ToArray()))"
+            $photo.Dispose()
+            $img.Dispose()
           }
-          $info = Invoke-RestMethod -Uri 'https://registry.npmjs.org/playwright-core/1.66.1'
-          Write-Host "integrity $($info.dist.integrity)"
-          Set-Content -Path env.txt -Value "WebView2"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: preview-preflight
-          retention-days: 1
-          path: env.txt
