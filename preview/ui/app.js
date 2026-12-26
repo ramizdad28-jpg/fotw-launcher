@@ -159,12 +159,13 @@ function info(g) {
   }
   const label = g.installed ? 'Папка игры' : 'Папка установки';
   const path = g.installed?.[0] || `${data.library}\\RAMVERIC Preview\\${g.id}`;
-  const thumbs = g.media.slice(1,4).map((m,i)=>`<button class="thumb"
-    data-view="${i+1}" aria-label="Кадр из игры ${i+2}"><img src="${photo(m)}" alt="">
-    ${i===2 && g.media.length>4 ? `<span>+${g.media.length-3}</span>` : ''}</button>`).join('');
+  const start = g.media.length > 3 ? 1 : 0;
+  const thumbs = g.media.slice(start,start+3).map((m,i)=>`<button class="thumb"
+    data-view="${i+start}" aria-label="${escapeText(g.caption)} · ${i+start+1}"><img src="${photo(m)}" alt="">
+    ${i===2 && g.media.length>4 ? `<span class="more-wide">+${g.media.length-3}</span><span class="more-small">+${g.media.length-2}</span>` : ''}</button>`).join('');
   return `<div class="details">
       <section>
-        <div class="section-head"><h2>Кадры из игры</h2><button class="link" data-view="0">Все ${g.media.length}${icon('arrow')}</button></div>
+        <div class="section-head"><h2>${escapeText(g.caption)}</h2><button class="link" data-view="0">Все ${g.media.length}${icon('arrow')}</button></div>
         <div class="thumbs">${thumbs}</div>
       </section>
       <section class="news-short"><div class="section-head"><h2>Последние изменения</h2>
@@ -277,6 +278,8 @@ function downloadsPage() {
   const checking = task.phase === 'check';
   const failed = task.phase === 'error';
   const resume = g.pending || task.canResume;
+  const refresh = resume && (failed || task.phase === 'paused') ?
+    `<button class="link" data-id="${g.id}" data-act="check">Проверить версию</button>` : '';
   const tools = busy ?
     `<button class="secondary" id="pause" data-act="pause" ${disabled(task.pausing)}>${icon('pause')}${task.pausing?'Останавливаем…':'Пауза'}</button>` :
     checking ? '' : result ?
@@ -298,7 +301,7 @@ function downloadsPage() {
       <div id="task-error" class="error" role="alert">${failed?escapeText(task.error):''}</div>
       <div class="task-footer"><span id="file-name" class="ellip"></span>
         <div class="action-group">
-          ${failed?'<button class="link" data-nav="settings">Настройки</button>':''}${tools}
+          ${failed?'<button class="link" data-nav="settings">Настройки</button>':''}${refresh}${tools}
         </div>
       </div>
     </article>
@@ -343,7 +346,7 @@ function finishDialog() {
 function lightbox(g,i) {
   modalFrame = {id:g.id, i};
   const set = g.media.length>1;
-  const title = g.ready ? 'Кадр из игры' : g.id === 'wings' ? 'Концепт' : 'Обложка';
+  const title = g.caption === 'Концепты' ? 'Концепт' : g.caption === 'Обложка' ? 'Обложка' : 'Кадр из игры';
   const caption = title + (set ? ` · ${i+1} / ${g.media.length}` : '');
   dialog.className = 'lightbox';
   dialog.innerHTML = `<img src="${photo(g.media[i])}" alt="${escapeText(g.title+' — '+caption)}">

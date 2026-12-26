@@ -26,10 +26,14 @@ jobs:
           rustup override set 1.100.1
           rustc --version
           Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application" -Directory | Select-Object Name
-          node --check preview/qa/windows.cjs
-          node --check preview/qa/fixture.cjs
-          node --check preview/qa/controls.cjs
-          node --check preview/ui/app.js
+          Get-ChildItem 'preview/src-tauri/src' -File -Filter '*.rs' | ForEach-Object {
+            rustfmt --edition 2021 --config skip_children=true --check $_.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Please run rustfmt on $($_.Name)" }
+          }
+          Get-ChildItem 'preview/qa','preview/ui' -File | Where-Object Extension -In '.cjs','.js' | ForEach-Object {
+            node --check $_.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Invalid JavaScript in $($_.Name)" }
+          }
           npm ci --prefix preview/qa --ignore-scripts --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { throw 'Browser harness setup failed' }
           $manifest = Get-Content -Raw 'preview/src-tauri/tauri.conf.json' | ConvertFrom-Json
@@ -49,6 +53,13 @@ jobs:
             preview/src-tauri/target/release/build
             preview/src-tauri/target/release/.fingerprint
           key: rv-preview-win-rust-1.100.1-${{ hashFiles('preview/src-tauri/Cargo.lock','preview/src-tauri/Cargo.toml') }}
+      - name: Original FOTW shared-core regression tests
+        shell: pwsh
+        run: |
+          $env:CARGO_TARGET_DIR = "$pwd/preview/src-tauri/target"
+          $env:CARGO_PROFILE_RELEASE_LTO = "false"
+          $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
+          cargo test --release --locked --package fotw-core --lib
       - name: Launcher safety and compatibility tests
         working-directory: preview/src-tauri
         run: cargo test --release --locked --lib
@@ -126,15 +137,3 @@ jobs:
           path: dist/
           retention-days: 7
           if-no-files-found: error
-      - name: Review native source formatting
-        if: always()
-        working-directory: preview/src-tauri/src
-        run: |
-          Get-ChildItem -Filter '*.rs' -File | ForEach-Object {
-            rustfmt --edition 2021 --config skip_children=true $_.FullName
-            if ($LASTEXITCODE -ne 0) { throw "rustfmt failed" }
-            $data = [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName))
-            for ($n = 0; $n -lt $data.Length; $n += 4000) {
-              Write-Host ("formatted " + $_.Name + " " + $data.Substring($n,[Math]::Min(4000,$data.Length-$n)))
-            }
-          }

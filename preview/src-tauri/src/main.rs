@@ -80,10 +80,7 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let studio = Studio::new(
-                app.path().app_config_dir()?,
-                app.path().local_data_dir()?,
-            )?;
+            let studio = Studio::new(app.path().app_config_dir()?, app.path().local_data_dir()?)?;
             app.manage(studio);
             if let Some(w) = app.get_webview_window("main") {
                 if let Some(m) = w.current_monitor()? {

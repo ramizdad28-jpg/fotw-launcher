@@ -200,7 +200,10 @@ impl Studio {
         self.stop.store(true, Ordering::Release)
     }
 
-    async fn cancellable<T>(&self, work: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+    async fn cancellable<T>(
+        &self,
+        work: impl std::future::Future<Output = Result<T>>,
+    ) -> Result<T> {
         self.stop.store(false, Ordering::Release);
         let cancelled = async {
             while !self.stop.load(Ordering::Acquire) {
@@ -252,15 +255,23 @@ impl Studio {
         }
         match action {
             Action::Link { path } => {
-                let known = slot.active.iter().chain(slot.previous.iter()).find(|b| b.root == path);
-                let binding = self.cancellable(async { Ok(match known {
-                    Some(b) if b.anchor.is_some() => {
-                        // Never silently forget a verified link to Saved.
-                        verify_binding(game, b, true).await?;
-                        b.clone()
-                    }
-                    _ => inspect_folder(game, &slot, path).await?,
-                }) }).await?;
+                let known = slot
+                    .active
+                    .iter()
+                    .chain(slot.previous.iter())
+                    .find(|b| b.root == path);
+                let binding = self
+                    .cancellable(async {
+                        Ok(match known {
+                            Some(b) if b.anchor.is_some() => {
+                                // Never silently forget a verified link to Saved.
+                                verify_binding(game, b, true).await?;
+                                b.clone()
+                            }
+                            _ => inspect_folder(game, &slot, path).await?,
+                        })
+                    })
+                    .await?;
                 self.store.change(|s| s.edit(id).activate(binding))?;
             }
             Action::Validate => {
@@ -405,32 +416,50 @@ async fn inspect_folder(game: &Game, slot: &Slot, path: PathBuf) -> Result<Bindi
     let unindexed = if id == "fotw" {
         let root = path.clone();
         tokio::task::spawn_blocking(move || recover::needed(&root))
-            .await.map_err(|_| anyhow!(BAD))??
-    } else { false };
+            .await
+            .map_err(|_| anyhow!(BAD))??
+    } else {
+        false
+    };
     let local = if unindexed {
         match recover::index(&path).await {
-            Ok(index) => install::verify_recovered(&path,id,&index,false).await.map(|i|(i,Some(index))),
+            Ok(index) => install::verify_recovered(&path, id, &index, false)
+                .await
+                .map(|i| (i, Some(index))),
             Err(e) => Err(e),
         }
     } else {
-        install::verify(&path,id,None,true).await.map(|index|(index,None))
+        install::verify(&path, id, None, true)
+            .await
+            .map(|index| (index, None))
     };
     let (index, recovered, proof) = match local {
-        Ok((i, recovered)) => (i,recovered,None),
+        Ok((i, recovered)) => (i, recovered, None),
         Err(error) => {
             // A different version can only be verified with a matching,
             // signature-checked manifest from this game's own channel.
             let proof = slot.available.as_ref().or_else(|| {
-                slot.active.iter().chain(slot.previous.iter()).find(|b|b.root==path)?.proof.as_ref()
+                slot.active
+                    .iter()
+                    .chain(slot.previous.iter())
+                    .find(|b| b.root == path)?
+                    .proof
+                    .as_ref()
             });
-            let Some(proof) = proof else { return Err(error) };
+            let Some(proof) = proof else {
+                return Err(error);
+            };
             let m = p.trusted(proof)?;
-            (install::verify(&path,id,Some(&m),true).await?,None,Some(proof.clone()))
+            (
+                install::verify(&path, id, Some(&m), true).await?,
+                None,
+                Some(proof.clone()),
+            )
         }
     };
     let b = Binding {
         root: path,
-        version: index.version.ok_or_else(||anyhow!(BAD))?,
+        version: index.version.ok_or_else(|| anyhow!(BAD))?,
         proof,
         recovered,
         anchor: None,
@@ -457,11 +486,7 @@ mod tests {
     #[tokio::test]
     async fn offline_check_does_not_change_the_active_installation() {
         let tmp = tempfile::tempdir().unwrap();
-        let app = Studio::new(
-            tmp.path().join("preview"),
-            tmp.path().into(),
-        )
-        .unwrap();
+        let app = Studio::new(tmp.path().join("preview"), tmp.path().into()).unwrap();
         let game = &app.games[0];
         let mut slot = Slot::default();
         slot.active = Some(Binding {

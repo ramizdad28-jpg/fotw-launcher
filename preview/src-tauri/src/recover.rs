@@ -19,15 +19,16 @@ const SHARED: &str = "Вместо файла игры найдена жёстк
 /// anything in the selected folder. Never treat a corrupt index as absent.
 pub fn needed(root: &Path) -> Result<bool> {
     ensure!(
-        !root.components().any(|c| c.as_os_str().eq_ignore_ascii_case("Saved")),
+        !root
+            .components()
+            .any(|c| c.as_os_str().eq_ignore_ascii_case("Saved")),
         "Укажите корневую папку игры с FallenOfTheWild.exe."
     );
     install::missing_index(root)
 }
 
 fn template(inventory: &str) -> Result<Installed> {
-    let rows: Vec<(String, u64)> =
-        serde_json::from_str(inventory).map_err(|_| anyhow!(INVALID))?;
+    let rows: Vec<(String, u64)> = serde_json::from_str(inventory).map_err(|_| anyhow!(INVALID))?;
     let mut index = Installed {
         version: Some("0.0.7".to_owned()),
         exe: Some(EXE.to_owned()),
@@ -69,7 +70,10 @@ fn check_links(file: &File) -> Result<()> {
         let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
         // SAFETY: the live file handle initializes info on success.
         let info = unsafe {
-            ensure!(GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) != 0, READ);
+            ensure!(
+                GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) != 0,
+                READ
+            );
             info.assume_init()
         };
         ensure!(info.nNumberOfLinks == 1, SHARED);
@@ -87,7 +91,10 @@ fn check_links(file: &File) -> Result<()> {
 async fn measure(root: &Path, index: &mut Installed) -> Result<Vec<File>> {
     let (path, files) = (root.to_owned(), index.clone());
     let leases = tokio::task::spawn_blocking(move || -> Result<_> {
-        ensure!(needed(&path)?, "В папке уже есть индекс. Повторите выбор папки.");
+        ensure!(
+            needed(&path)?,
+            "В папке уже есть индекс. Повторите выбор папки."
+        );
         let leases = install::recovery_locks(path, files)?;
         for file in &leases {
             check_links(file)?;
@@ -128,14 +135,23 @@ mod tests {
         assert_eq!(t.files.len(), 44);
         assert_eq!(t.files.values().map(|f| f.size).sum::<u64>(), 5_087_519_962);
         assert_eq!(t.files[EXE].size, 174_080);
-        assert_eq!(t.files["FallenOfTheWild/Binaries/Win64/FallenOfTheWild.exe"].size, 304_089_088);
+        assert_eq!(
+            t.files["FallenOfTheWild/Binaries/Win64/FallenOfTheWild.exe"].size,
+            304_089_088
+        );
         assert!(t.files.values().all(|f| f.sha256.is_empty()));
         assert!(install::require_pin(&t).is_err());
     }
 
     #[test]
     fn no_user_data_duplicates_or_traversal_in_inventory() {
-        for extra in ["Saved/slot", "game/sAvEd/test", "../other", "FALLENOFTHEWILD.EXE", ".fotw/state"] {
+        for extra in [
+            "Saved/slot",
+            "game/sAvEd/test",
+            "../other",
+            "FALLENOFTHEWILD.EXE",
+            ".fotw/state",
+        ] {
             let input = serde_json::json!([[EXE, 1], [extra, 2]]);
             assert!(template(&input.to_string()).is_err());
         }
@@ -175,12 +191,19 @@ mod tests {
         fs::write(&data, b"content").unwrap();
         drop(measure(&root, &mut t).await.unwrap());
         assert_eq!(t.files.len(), 2);
-        assert_eq!(t.files[EXE].sha256, format!("{:x}", Sha256::digest(b"demo")));
+        assert_eq!(
+            t.files[EXE].sha256,
+            format!("{:x}", Sha256::digest(b"demo"))
+        );
         assert!(install::require_pin(&t).is_err());
-        assert!(install::verify_recovered(&root, "fotw", &t, false).await.is_err());
+        assert!(install::verify_recovered(&root, "fotw", &t, false)
+            .await
+            .is_err());
         t.args.push("--other".into());
         assert!(install::launch_recovered(&root, "fotw", &t).await.is_err());
-        assert!(install::verify_recovered(&root, "other", &t, true).await.is_err());
+        assert!(install::verify_recovered(&root, "other", &t, true)
+            .await
+            .is_err());
         assert!(!root.join(".fotw").exists());
         assert_eq!(fs::read(save).unwrap(), b"private");
     }

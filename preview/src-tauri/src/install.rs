@@ -41,8 +41,7 @@ fn fingerprint(index: &Installed) -> Result<String> {
 // A hash of the values alone would not bind the map's lookup keys.
 pub(crate) fn require_pin(index: &Installed) -> Result<()> {
     ensure!(
-        index.files.iter().all(|(p, f)| p == &f.path)
-            && fingerprint(index)? == FOTW_INDEX_SHA256,
+        index.files.iter().all(|(p, f)| p == &f.path) && fingerprint(index)? == FOTW_INDEX_SHA256,
         UNVERIFIED
     );
     Ok(())
@@ -84,7 +83,10 @@ fn local_root(root: &Path) -> Result<PathBuf> {
         // SAFETY: null-terminated drive root, live until the call returns.
         // Accept removable, fixed, optical and RAM disks, excluding mapped drives.
         let kind = unsafe { GetDriveTypeW(volume.as_ptr()) };
-        ensure!(matches!(kind, 2 | 3 | 5 | 6), "Выберите папку на локальном диске.");
+        ensure!(
+            matches!(kind, 2 | 3 | 5 | 6),
+            "Выберите папку на локальном диске."
+        );
     }
     let parents: Vec<_> = root.ancestors().collect();
     for p in parents.into_iter().rev() {
@@ -413,8 +415,8 @@ async fn inspect(
             }
         })
     })
-        .await
-        .map_err(|_| anyhow!(DENIED))??;
+    .await
+    .map_err(|_| anyhow!(DENIED))??;
     for entry in checked.index.files.values() {
         if deep || runtime(&entry.path) {
             let hash = hash_file(&checked.root.join(&entry.path), &mut |_| {})
@@ -451,9 +453,11 @@ pub async fn verify_recovered(
     recovered: &Installed,
     deep: bool,
 ) -> Result<Installed> {
-    Ok(inspect(root, game_id, Source::Recovered(recovered.clone()), deep)
-        .await?
-        .index)
+    Ok(
+        inspect(root, game_id, Source::Recovered(recovered.clone()), deep)
+            .await?
+            .index,
+    )
 }
 
 pub async fn launch_recovered(root: &Path, game_id: &str, recovered: &Installed) -> Result<Child> {

@@ -397,6 +397,18 @@ async function exercise(session) {
   await expectPrimary(page,'Установить');
   trace('clean Preview starts uninstalled');
   await matrix(session);
+  phase = 'passenger aircraft and concept captions';
+  await nav(page,'wings');
+  const media = page.locator('.hero-art');
+  assert.match(await media.getAttribute('src'),/\/wings\.png$/);
+  await page.locator('button[data-step="1"]').press('Enter');
+  assert.match(await media.getAttribute('src'),/\/airliner\.png$/);
+  await shot(session,'checks/airliner',[1280,720]);
+  await page.locator('.hero-toolbox .media-view').click();
+  await page.locator('#modal.lightbox[open] #modal-heading').filter({hasText:'Концепт'}).waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('#modal').waitFor({state:'hidden'});
+  trace('both civil aviation concepts are viewable and labelled');
   await nav(page,'fotw');
   await controls({session,nav,trace,shot,phase: label => { phase = label; }});
   phase = 'keyboard navigation';
@@ -532,7 +544,9 @@ async function main() {
       await run(1.5, session => restarted(session,'dark'));
       const clipping = report.layouts.filter(x => x.problems.length).map(x => [x.preset,x.page,x.problems]);
       assert.deepEqual(clipping, [], 'Layout clipping detected: ' + JSON.stringify(clipping));
-      assert(report.layouts.some(x => x.measured > 0),'No solid contrast sample available');
+      assert(report.layouts.every(x => x.measured > 0),'No solid contrast sample available');
+      const low = report.layouts.filter(x=>x.lowContrast.length).map(x=>[x.preset,x.page,x.lowContrast]);
+      assert.deepEqual(low, [], 'Low contrast on solid backgrounds: ' + JSON.stringify(low));
     }
     assert.deepEqual(report.pageErrors, [], 'Unhandled WebView errors: ' + JSON.stringify(report.pageErrors));
     report.success = true;
